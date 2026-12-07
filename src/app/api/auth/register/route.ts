@@ -6,39 +6,55 @@ import { NextRequest, NextResponse } from "next/server";
 export async function POST(req: NextRequest) {
   try {
     await connectDb();
-    const { name, email, password } = await req.json();
+    const body = await req.json();
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    const email =
+      typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    const password = typeof body?.password === "string" ? body.password : "";
 
-    // check the existence of user
+    if (!name || !email || !password) {
+      return NextResponse.json(
+        { message: "name, email, and password are required" },
+        { status: 400 }
+      );
+    }
+
+    if (password.length < 6) {
+      return NextResponse.json(
+        { message: "password must be at least 6 characters" },
+        { status: 400 }
+      );
+    }
+
     const existUser = await User.findOne({ email });
     if (existUser) {
       return NextResponse.json(
-        { message: "email already exist please login" },
-        { status: 400 },
+        { message: "email already exists, please login" },
+        { status: 400 }
       );
     }
 
-    // check whether the password is greater than 6 character or not
-    if (password.length < 6) {
-      return NextResponse.json(
-        { message: "password must be of least 6 character " },
-        { status: 400 },
-      );
-    }
-
-    //hashing the password for security
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    // creating the user after checking the credentials
     const user = await User.create({
       name,
       email,
       password: hashedPassword,
     });
+
     return NextResponse.json(
-      { message: "user registered succesfully" },
-      { status: 200 },
+      {
+        message: "user registered successfully",
+        user: {
+          id: user._id.toString(),
+          name: user.name,
+          email: user.email,
+        },
+      },
+      { status: 201 }
     );
   } catch (error) {
+    console.error("Register error:", error);
     return NextResponse.json({ message: "register error" }, { status: 500 });
   }
 }

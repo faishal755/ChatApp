@@ -11,21 +11,22 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         email: { label: "email" },
         password: { label: "Password", type: "password" },
       },
-      async authorize(credentials, request) {
-        // signIn
-
-        // database connection
+      async authorize(credentials) {
         await connectDb();
 
-        //email verification for login
-        const email = credentials.email;
-        const user = await User.findOne({ email });
-        if (!user) {
-          throw new Error("user doesn't exist, please signIn");
+        const email = (credentials.email as string | undefined)
+          ?.trim()
+          .toLowerCase();
+        const password = credentials.password as string | undefined;
+        if (!email || !password) {
+          throw new Error("email and password are required");
         }
 
-        // password check for the user
-        const password = credentials.password as string;
+        const user = await User.findOne({ email });
+        if (!user || !user.password) {
+          throw new Error("user doesn't exist, please register");
+        }
+
         const isMatch = await bcrypt.compare(password, user.password);
         if (!isMatch) {
           throw new Error("invalid password");
@@ -41,7 +42,6 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     }),
   ],
   callbacks: {
-    // inserting data in token
     jwt({ token, user }) {
       if (user) {
         token.id = user.id;
@@ -61,13 +61,13 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       return session;
     },
   },
-  pages:{
-    signIn:"/login",
-    error:"/login"
+  pages: {
+    signIn: "/login",
+    error: "/login",
   },
-  session:{
+  session: {
     strategy: "jwt",
-    maxAge:5*24*60*60*1000
+    maxAge: 5 * 24 * 60 * 60 * 1000,
   },
-  secret: process.env.AUTH_SECRET
+  secret: process.env.AUTH_SECRET,
 });
