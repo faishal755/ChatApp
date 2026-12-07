@@ -1,0 +1,30 @@
+export interface ChatUser {
+  id: string;
+  name: string;
+  email: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversationId: string;
+  sender: ChatUser;
+  text: string;
+  imageUrl?: string;
+  createdAt: string;
+}
+
+export interface ChatConversation {
+  id: string;
+  isGroup: boolean;
+  name: string;
+  participants: ChatUser[];
+  lastMessage: {
+    id: string;
+    text: string;
+    imageUrl?: string;
+    senderName: string;
+    createdAt: string;
+  } | null;
+  unreadCount: number;
+  updatedAt: string;
+}

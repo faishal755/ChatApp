@@ -1,7 +1,7 @@
 import React, { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
-import SessionPanel from "@/components/SessionPanel";
+import ChatShell from "@/components/chat/ChatShell";
 
 async function HomeContent() {
   const session = await auth();
@@ -11,8 +11,8 @@ async function HomeContent() {
   }
 
   return (
-    <SessionPanel
-      user={{
+    <ChatShell
+      currentUser={{
         id: session.user.id,
         name: session.user.name ?? "User",
         email: session.user.email ?? "",
@@ -26,7 +26,7 @@ export default function HomePage() {
     <Suspense
       fallback={
         <div className="min-h-screen flex items-center justify-center text-gray-600">
-          Loading session...
+          Loading chats...
         </div>
       }
     >

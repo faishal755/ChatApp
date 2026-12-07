@@ -1,0 +1,277 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { signOut } from "next-auth/react";
+import {
+  Loader2,
+  LogOut,
+  MessageCircle,
+  Search,
+  UserPlus,
+  X,
+} from "lucide-react";
+import {
+  formatMessageTime,
+  getConversationDisplay,
+  getInitials,
+} from "@/lib/chat-display";
+import type { ChatConversation, ChatUser } from "@/types/chat";
+
+interface SidebarProps {
+  currentUser: ChatUser;
+  conversations: ChatConversation[];
+  activeConversationId: string | null;
+  loadingConversations: boolean;
+  onSelectConversation: (conversationId: string) => void;
+  onStartConversation: (recipientId: string) => Promise<void>;
+}
+
+export default function Sidebar({
+  currentUser,
+  conversations,
+  activeConversationId,
+  loadingConversations,
+  onSelectConversation,
+  onStartConversation,
+}: SidebarProps) {
+  const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchResults, setSearchResults] = useState<ChatUser[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [startingUserId, setStartingUserId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const res = await fetch(
+          `/api/users?q=${encodeURIComponent(query.trim())}`,
+          { signal: controller.signal }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          setSearchResults(data.users ?? []);
+        }
+      } catch (err) {
+        if ((err as Error).name !== "AbortError") {
+          console.error("User search failed:", err);
+        }
+      } finally {
+        setSearching(false);
+      }
+    }, 250);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query, searchOpen]);
+
+  const handlePickUser = async (userId: string) => {
+    setStartingUserId(userId);
+    try {
+      await onStartConversation(userId);
+      setQuery("");
+      setSearchOpen(false);
+    } finally {
+      setStartingUserId(null);
+    }
+  };
+
+  return (
+    <aside className="flex flex-col h-full bg-white border-r border-gray-200">
+      {/* Top User Bar */}
+      <div className="px-4 py-3.5 border-b border-gray-200 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-full bg-green-600 text-white flex items-center justify-center text-sm font-semibold shrink-0">
+            {getInitials(currentUser.name)}
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-gray-900 truncate">
+              {currentUser.name}
+            </p>
+            <p className="text-xs text-gray-500 truncate">{currentUser.email}</p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => signOut({ callbackUrl: "/login" })}
+          title="Sign out"
+          className="p-2 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer shrink-0"
+        >
+          <LogOut className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* User Search */}
+      <div className="p-3 border-b border-gray-100">
+        <div className="relative">
+          <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={query}
+            onFocus={() => setSearchOpen(true)}
+            onChange={(e) => {
+              setSearchOpen(true);
+              setQuery(e.target.value);
+            }}
+            placeholder="Search users to start a chat..."
+            className="w-full pl-9 pr-8 py-2 text-sm bg-gray-100 border border-transparent focus:bg-white focus:border-green-500 rounded-xl focus:outline-none text-gray-900"
+          />
+          {(searchOpen || query) && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                setSearchOpen(false);
+              }}
+              aria-label="Close user search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* List Body: Search Results OR Conversations */}
+      <div className="flex-1 overflow-y-auto">
+        {searchOpen ? (
+          <div className="p-2">
+            <p className="px-2 py-1.5 text-xs font-semibold uppercase tracking-wider text-gray-400">
+              People
+            </p>
+            {searching ? (
+              <div className="flex items-center justify-center py-8 text-gray-500 text-sm gap-2">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Searching...
+              </div>
+            ) : searchResults.length === 0 ? (
+              <p className="px-3 py-6 text-center text-sm text-gray-500">
+                No other users found.
+              </p>
+            ) : (
+              <ul className="space-y-1">
+                {searchResults.map((user) => (
+                  <li key={user.id}>
+                    <button
+                      type="button"
+                      disabled={startingUserId === user.id}
+                      onClick={() => handlePickUser(user.id)}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl hover:bg-green-50 text-left transition cursor-pointer disabled:opacity-60"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center text-xs font-bold shrink-0">
+                          {getInitials(user.name)}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-gray-900 truncate">
+                            {user.name}
+                          </p>
+                          <p className="text-xs text-gray-500 truncate">
+                            {user.email}
+                          </p>
+                        </div>
+                      </div>
+                      {startingUserId === user.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-green-600 shrink-0" />
+                      ) : (
+                        <UserPlus className="w-4 h-4 text-green-600 shrink-0" />
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : (
+          <div className="p-2">
+            <div className="px-2 py-1.5 flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wider text-gray-400">
+                Chats
+              </p>
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                className="text-xs font-medium text-green-700 hover:underline cursor-pointer"
+              >
+                + New Chat
+              </button>
+            </div>
+
+            {loadingConversations ? (
+              <div className="flex items-center justify-center py-10 text-gray-500 text-sm gap-2">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Loading chats...
+              </div>
+            ) : conversations.length === 0 ? (
+              <div className="px-4 py-10 text-center space-y-2">
+                <MessageCircle className="w-8 h-8 text-gray-300 mx-auto" />
+                <p className="text-sm text-gray-500">No conversations yet.</p>
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen(true)}
+                  className="text-xs font-semibold text-green-700 hover:underline cursor-pointer"
+                >
+                  Find someone to chat with
+                </button>
+              </div>
+            ) : (
+              <ul className="space-y-1">
+                {conversations.map((conv) => {
+                  const { title, initials } = getConversationDisplay(
+                    conv,
+                    currentUser.id
+                  );
+                  const isActive = conv.id === activeConversationId;
+                  const preview = conv.lastMessage?.text
+                    ? conv.lastMessage.text
+                    : conv.lastMessage?.imageUrl
+                      ? "Sent an image"
+                      : "No messages yet";
+
+                  return (
+                    <li key={conv.id}>
+                      <button
+                        type="button"
+                        onClick={() => onSelectConversation(conv.id)}
+                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition cursor-pointer ${
+                          isActive
+                            ? "bg-green-50 border border-green-200"
+                            : "hover:bg-gray-50 border border-transparent"
+                        }`}
+                      >
+                        <div className="w-10 h-10 rounded-full bg-green-100 text-green-800 flex items-center justify-center text-sm font-bold shrink-0">
+                          {initials}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-sm font-semibold text-gray-900 truncate">
+                              {title}
+                            </p>
+                            {conv.lastMessage?.createdAt && (
+                              <span className="text-[11px] text-gray-400 shrink-0">
+                                {formatMessageTime(conv.lastMessage.createdAt)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-gray-500 truncate mt-0.5">
+                            {preview}
+                          </p>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}
