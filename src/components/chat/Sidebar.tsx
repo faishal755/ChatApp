@@ -22,6 +22,7 @@ interface SidebarProps {
   conversations: ChatConversation[];
   activeConversationId: string | null;
   loadingConversations: boolean;
+  socketConnected: boolean;
   onSelectConversation: (conversationId: string) => void;
   onStartConversation: (recipientId: string) => Promise<void>;
 }
@@ -31,6 +32,7 @@ export default function Sidebar({
   conversations,
   activeConversationId,
   loadingConversations,
+  socketConnected,
   onSelectConversation,
   onStartConversation,
 }: SidebarProps) {
@@ -90,9 +92,26 @@ export default function Sidebar({
             {getInitials(currentUser.name)}
           </div>
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-gray-900 truncate">
-              {currentUser.name}
-            </p>
+            <div className="flex items-center gap-1.5">
+              <p className="text-sm font-semibold text-gray-900 truncate">
+                {currentUser.name}
+              </p>
+              <span
+                title={socketConnected ? "Socket connected" : "Socket offline"}
+                className={`inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded-full ${
+                  socketConnected
+                    ? "bg-green-100 text-green-700"
+                    : "bg-amber-100 text-amber-700"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    socketConnected ? "bg-green-500" : "bg-amber-500"
+                  }`}
+                />
+                {socketConnected ? "Live" : "Offline"}
+              </span>
+            </div>
             <p className="text-xs text-gray-500 truncate">{currentUser.email}</p>
           </div>
         </div>

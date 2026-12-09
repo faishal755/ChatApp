@@ -1,9 +1,11 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import type { Socket } from "socket.io-client";
 import Sidebar from "@/components/chat/Sidebar";
 import ChatWindow from "@/components/chat/ChatWindow";
 import MessageInput from "@/components/chat/MessageInput";
+import { createChatSocket } from "@/lib/socket";
 import type { ChatConversation, ChatMessage, ChatUser } from "@/types/chat";
 
 interface ChatShellProps {
@@ -23,7 +25,29 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
   const [hasMore, setHasMore] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [socketConnected, setSocketConnected] = useState(false);
   const [error, setError] = useState("");
+
+  const socketRef = useRef<Socket | null>(null);
+  const activeConvIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeConvIdRef.current = activeConversationId;
+  }, [activeConversationId]);
+
+  const fetchConversations = useCallback(async () => {
+    try {
+      const res = await fetch("/api/conversations");
+      if (!res.ok) throw new Error("Failed to load conversations");
+      const data = await res.json();
+      setConversations(data.conversations ?? []);
+    } catch (err) {
+      console.error(err);
+      setError("Could not load conversations.");
+    } finally {
+      setLoadingConversations(false);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -70,9 +94,106 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
     }
   }, []);
 
+  const applyIncomingMessage = useCallback(
+    (incoming: ChatMessage) => {
+      if (incoming.conversationId === activeConvIdRef.current) {
+        setMessages((prev) =>
+          prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]
+        );
+      }
+
+      let foundConversation = false;
+      setConversations((prev) => {
+        const updated = prev.map((conv) => {
+          if (conv.id !== incoming.conversationId) return conv;
+          foundConversation = true;
+          return {
+            ...conv,
+            lastMessage: {
+              id: incoming.id,
+              text: incoming.text,
+              imageUrl: incoming.imageUrl,
+              senderName: incoming.sender.name,
+              createdAt: incoming.createdAt,
+            },
+            updatedAt: incoming.createdAt,
+          };
+        });
+
+        if (!foundConversation) return prev;
+        return updated.sort(
+          (a, b) =>
+            new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+        );
+      });
+
+      if (!foundConversation) {
+        fetchConversations();
+      }
+    },
+    [fetchConversations]
+  );
+
+  // Connect authenticated Socket.io client
+  useEffect(() => {
+    let active = true;
+    let socketInstance: Socket | null = null;
+
+    async function connectSocket() {
+      try {
+        const res = await fetch("/api/socket-token");
+        if (!res.ok) return;
+        const { token, socketUrl } = await res.json();
+        if (!active || !token || !socketUrl) return;
+
+        socketInstance = createChatSocket(socketUrl, token);
+        socketRef.current = socketInstance;
+
+        socketInstance.on("connect", () => {
+          if (!active) return;
+          setSocketConnected(true);
+          if (activeConvIdRef.current) {
+            socketInstance?.emit("join-conversation", activeConvIdRef.current);
+          }
+        });
+
+        socketInstance.on("disconnect", () => {
+          if (!active) return;
+          setSocketConnected(false);
+        });
+
+        socketInstance.on("connect_error", (err) => {
+          console.warn("Socket connection error:", err.message);
+          if (active) setSocketConnected(false);
+        });
+
+        socketInstance.on("new-message", (incoming: ChatMessage) => {
+          applyIncomingMessage(incoming);
+        });
+
+        socketInstance.connect();
+      } catch (err) {
+        console.error("Failed to initialize socket:", err);
+      }
+    }
+
+    connectSocket();
+
+    return () => {
+      active = false;
+      if (socketInstance) {
+        socketInstance.removeAllListeners();
+        socketInstance.disconnect();
+      }
+      socketRef.current = null;
+      setSocketConnected(false);
+    };
+  }, [applyIncomingMessage]);
+
   const handleSelectConversation = useCallback(
     (conversationId: string) => {
       setActiveConversationId(conversationId);
+      socketRef.current?.emit("join-conversation", conversationId);
       loadMessages(conversationId);
     },
     [loadMessages]
@@ -125,47 +246,47 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
     }
   }, [activeConversationId, nextCursor, loadingOlder]);
 
+  const sendViaRest = useCallback(
+    async (conversationId: string, text: string) => {
+      const res = await fetch("/api/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId, text }),
+      });
+
+      if (!res.ok) throw new Error("Failed to send message");
+      const data = await res.json();
+      applyIncomingMessage(data.message);
+    },
+    [applyIncomingMessage]
+  );
+
   const handleSendMessage = useCallback(
     async (text: string) => {
       if (!activeConversationId) return;
       setSending(true);
       setError("");
+
+      const socket = socketRef.current;
       try {
-        const res = await fetch("/api/messages", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            conversationId: activeConversationId,
-            text,
-          }),
-        });
-
-        if (!res.ok) throw new Error("Failed to send message");
-        const data = await res.json();
-        const savedMessage: ChatMessage = data.message;
-
-        setMessages((prev) => [...prev, savedMessage]);
-        setConversations((prev) => {
-          const updated = prev.map((conv) =>
-            conv.id === activeConversationId
-              ? {
-                  ...conv,
-                  lastMessage: {
-                    id: savedMessage.id,
-                    text: savedMessage.text,
-                    imageUrl: savedMessage.imageUrl,
-                    senderName: savedMessage.sender.name,
-                    createdAt: savedMessage.createdAt,
-                  },
-                  updatedAt: savedMessage.createdAt,
+        if (socket?.connected) {
+          await new Promise<void>((resolve, reject) => {
+            socket.emit(
+              "send-message",
+              { conversationId: activeConversationId, text },
+              (ack?: { ok: boolean; message?: ChatMessage; error?: string }) => {
+                if (ack?.ok && ack.message) {
+                  applyIncomingMessage(ack.message);
+                  resolve();
+                } else {
+                  reject(new Error(ack?.error || "Socket send failed"));
                 }
-              : conv
-          );
-          return updated.sort(
-            (a, b) =>
-              new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-          );
-        });
+              }
+            );
+          });
+        } else {
+          await sendViaRest(activeConversationId, text);
+        }
       } catch (err) {
         console.error(err);
         setError("Message failed to send.");
@@ -173,7 +294,7 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
         setSending(false);
       }
     },
-    [activeConversationId]
+    [activeConversationId, applyIncomingMessage, sendViaRest]
   );
 
   const activeConversation =
@@ -191,6 +312,7 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
           conversations={conversations}
           activeConversationId={activeConversationId}
           loadingConversations={loadingConversations}
+          socketConnected={socketConnected}
           onSelectConversation={handleSelectConversation}
           onStartConversation={handleStartConversation}
         />
