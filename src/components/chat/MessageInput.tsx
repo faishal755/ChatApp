@@ -1,26 +1,75 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Loader2, SendHorizontal } from "lucide-react";
 
 interface MessageInputProps {
   disabled: boolean;
   sending: boolean;
   onSend: (text: string) => Promise<void>;
+  onTypingChange?: (isTyping: boolean) => void;
 }
 
 export default function MessageInput({
   disabled,
   sending,
   onSend,
+  onTypingChange,
 }: MessageInputProps) {
   const [text, setText] = useState("");
+  const typingRef = useRef(false);
+  const lastEmitRef = useRef(0);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  function stopTyping() {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (typingRef.current) {
+      typingRef.current = false;
+      onTypingChange?.(false);
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      if (typingRef.current) {
+        typingRef.current = false;
+        onTypingChange?.(false);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleChange = (value: string) => {
+    setText(value);
+
+    if (disabled || !value.trim()) {
+      stopTyping();
+      return;
+    }
+
+    const now = Date.now();
+    if (!typingRef.current || now - lastEmitRef.current > 2000) {
+      typingRef.current = true;
+      lastEmitRef.current = now;
+      onTypingChange?.(true);
+    }
+
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      stopTyping();
+    }, 2200);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = text.trim();
     if (!trimmed || disabled || sending) return;
 
+    stopTyping();
     setText("");
     await onSend(trimmed);
   };
@@ -34,7 +83,7 @@ export default function MessageInput({
         type="text"
         value={text}
         disabled={disabled}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => handleChange(e.target.value)}
         placeholder={
           disabled ? "Select a chat to write a message..." : "Type a message..."
         }

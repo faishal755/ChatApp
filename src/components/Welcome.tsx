@@ -1,7 +1,11 @@
 "use client";
 import React from "react";
 import { motion } from "motion/react";
-import { ArrowRight, MessageCircle, MessageCircleAlertIcon } from "lucide-react";
+import {
+  ArrowRight,
+  MessageCircle,
+  MessageCircleAlertIcon,
+} from "lucide-react";
 import Link from "next/link";
 
 interface WelcomeProps {
@@ -29,7 +33,8 @@ function Welcome({ onNext }: WelcomeProps) {
         transition={{ duration: 0.6, delay: 0.3 }}
         className="mt-2 text-gray-700 text-lg md:text-xl max-w-lg"
       >
-        Realtime chat app for your better message being delivered
+        Welcome to ChatApp . Tap "Next" to
+        signIn and continue to chat across the world.
       </motion.p>
 
       <motion.div

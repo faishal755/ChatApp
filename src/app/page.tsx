@@ -1,9 +1,12 @@
 import React, { Suspense } from "react";
+import { io } from "next/cache";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import ChatShell from "@/components/chat/ChatShell";
 
 async function HomeContent() {
+  // Tell Next.js Cache Components to run auth() at request time, not during prerender
+  await io();
   const session = await auth();
 
   if (!session?.user?.id) {

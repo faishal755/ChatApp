@@ -5,20 +5,9 @@ import Message from "@/models/message.model";
 import mongoose from "mongoose";
 import { NextRequest, NextResponse } from "next/server";
 
-interface PopulatedMessage {
-  _id: mongoose.Types.ObjectId;
-  conversation: mongoose.Types.ObjectId;
-  sender: {
-    _id: mongoose.Types.ObjectId;
-    name: string;
-    email: string;
-  };
-  text: string;
-  imageUrl?: string;
-  createdAt: Date;
-}
-
-function serializeMessage(msg: PopulatedMessage) {
+// Convert a MongoDB message document into clean JSON for the frontend
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function formatMessage(msg: any) {
   return {
     id: msg._id.toString(),
     conversationId: msg.conversation.toString(),
@@ -29,7 +18,7 @@ function serializeMessage(msg: PopulatedMessage) {
     },
     text: msg.text ?? "",
     imageUrl: msg.imageUrl ?? "",
-    createdAt: msg.createdAt.toISOString(),
+    createdAt: new Date(msg.createdAt).toISOString(),
   };
 }
 
@@ -42,39 +31,41 @@ export async function GET(req: NextRequest) {
 
   try {
     await connectDb();
-    const conversationId =
-      req.nextUrl.searchParams.get("conversationId")?.trim() ?? "";
-    const cursor = req.nextUrl.searchParams.get("cursor")?.trim() ?? "";
-    const rawLimit = Number(req.nextUrl.searchParams.get("limit") ?? "20");
-    const limit = Number.isFinite(rawLimit)
-      ? Math.min(Math.max(Math.floor(rawLimit), 1), 50)
-      : 20;
 
-    if (!conversationId || !mongoose.Types.ObjectId.isValid(conversationId)) {
+    const conversationId =
+      req.nextUrl.searchParams.get("conversationId")?.trim() || "";
+    const cursor = req.nextUrl.searchParams.get("cursor")?.trim() || "";
+    const limit = Math.min(
+      Math.max(Number(req.nextUrl.searchParams.get("limit")) || 20, 1),
+      50
+    );
+
+    if (!mongoose.Types.ObjectId.isValid(conversationId)) {
       return NextResponse.json(
         { message: "Valid conversationId is required" },
         { status: 400 }
       );
     }
 
-    const conversation = await Conversation.findById(conversationId)
+    const chat = await Conversation.findById(conversationId)
       .select("participants")
       .lean();
 
-    if (!conversation) {
+    if (!chat) {
       return NextResponse.json(
         { message: "Conversation not found" },
         { status: 404 }
       );
     }
 
-    const isMember = conversation.participants.some(
-      (p) => p.toString() === currentUserId
+    const isMember = chat.participants.some(
+      (id) => id.toString() === currentUserId
     );
     if (!isMember) {
       return NextResponse.json({ message: "Forbidden" }, { status: 403 });
     }
 
+    // Load messages older than cursor (newest-first in DB, then reverse for display)
     const query: Record<string, unknown> = { conversation: conversationId };
     if (cursor) {
       if (!mongoose.Types.ObjectId.isValid(cursor)) {
@@ -98,9 +89,7 @@ export async function GET(req: NextRequest) {
     const nextCursor = hasMore ? ordered[0]._id.toString() : null;
 
     return NextResponse.json({
-      messages: ordered.map((m) =>
-        serializeMessage(m as unknown as PopulatedMessage)
-      ),
+      messages: ordered.map(formatMessage),
       hasMore,
       nextCursor,
     });
@@ -123,13 +112,10 @@ export async function POST(req: NextRequest) {
   try {
     await connectDb();
     const body = await req.json();
-    const conversationId =
-      typeof body?.conversationId === "string"
-        ? body.conversationId.trim()
-        : "";
-    const text = typeof body?.text === "string" ? body.text.trim() : "";
+    const conversationId = body?.conversationId?.trim?.() || "";
+    const text = body?.text?.trim?.() || "";
 
-    if (!conversationId || !mongoose.Types.ObjectId.isValid(conversationId)) {
+    if (!mongoose.Types.ObjectId.isValid(conversationId)) {
       return NextResponse.json(
         { message: "Valid conversationId is required" },
         { status: 400 }
@@ -143,16 +129,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const conversation = await Conversation.findById(conversationId);
-    if (!conversation) {
+    const chat = await Conversation.findById(conversationId);
+    if (!chat) {
       return NextResponse.json(
         { message: "Conversation not found" },
         { status: 404 }
       );
     }
 
-    const isMember = conversation.participants.some(
-      (p) => p.toString() === currentUserId
+    const isMember = chat.participants.some(
+      (id) => id.toString() === currentUserId
     );
     if (!isMember) {
       return NextResponse.json({ message: "Forbidden" }, { status: 403 });
@@ -165,26 +151,39 @@ export async function POST(req: NextRequest) {
       readBy: [currentUserId],
     });
 
-    conversation.lastMessage = message._id;
-    for (const participantId of conversation.participants) {
-      const pid = participantId.toString();
+    if (!chat.unreadCounts) {
+      chat.unreadCounts = new Map();
+    }
+    chat.lastMessage = message._id;
+    const participantIds = chat.participants.map((id) => id.toString());
+    for (const pid of participantIds) {
       if (pid !== currentUserId) {
-        const prev = conversation.unreadCounts.get(pid) ?? 0;
-        conversation.unreadCounts.set(pid, prev + 1);
+        chat.unreadCounts.set(pid, (chat.unreadCounts.get(pid) ?? 0) + 1);
       }
     }
-    await conversation.save();
+    await chat.save();
 
     const populated = await Message.findById(message._id)
       .populate("sender", "_id name email")
       .lean();
 
-    return NextResponse.json(
-      {
-        message: serializeMessage(populated as unknown as PopulatedMessage),
-      },
-      { status: 201 }
-    );
+    const cleanMessage = formatMessage(populated);
+
+    const socketUrl =
+      process.env.NEXT_PUBLIC_SOCKET_URL || "http://localhost:5000";
+    const secret = process.env.SOCKET_JWT_SECRET || process.env.AUTH_SECRET;
+    if (secret) {
+      fetch(`${socketUrl}/internal/new-message`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-internal-secret": secret,
+        },
+        body: JSON.stringify({ message: cleanMessage, participantIds }),
+      }).catch(() => {});
+    }
+
+    return NextResponse.json({ message: cleanMessage }, { status: 201 });
   } catch (error) {
     console.error("POST /api/messages error:", error);
     return NextResponse.json(

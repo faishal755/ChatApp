@@ -4,6 +4,11 @@ export interface ChatUser {
   email: string;
 }
 
+export interface TypingUser {
+  userId: string;
+  userName: string;
+}
+
 export interface ChatMessage {
   id: string;
   conversationId: string;

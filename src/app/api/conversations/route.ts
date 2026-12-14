@@ -1,64 +1,43 @@
 import { auth } from "@/auth";
 import connectDb from "@/lib/db";
 import Conversation from "@/models/conversation.model";
-import "@/models/message.model";
+import Message from "@/models/message.model";
 import User from "@/models/user.model";
 import mongoose from "mongoose";
 import { NextRequest, NextResponse } from "next/server";
 
-interface PopulatedUser {
-  _id: mongoose.Types.ObjectId;
-  name: string;
-  email: string;
-}
-
-interface PopulatedLastMessage {
-  _id: mongoose.Types.ObjectId;
-  text: string;
-  imageUrl?: string;
-  sender?: PopulatedUser;
-  createdAt: Date;
-}
-
-function serializeConversation(
-  conv: {
-    _id: mongoose.Types.ObjectId;
-    isGroup: boolean;
-    name: string;
-    participants: PopulatedUser[];
-    lastMessage: PopulatedLastMessage | null;
-    unreadCounts?: Map<string, number> | Record<string, number>;
-    updatedAt: Date;
-  },
-  currentUserId: string
-) {
-  let unreadCount = 0;
-  if (conv.unreadCounts instanceof Map) {
-    unreadCount = conv.unreadCounts.get(currentUserId) ?? 0;
-  } else if (conv.unreadCounts && typeof conv.unreadCounts === "object") {
-    unreadCount = conv.unreadCounts[currentUserId] ?? 0;
-  }
+// Convert a MongoDB conversation document into clean JSON for the frontend
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function formatConversation(conv: any, currentUserId: string) {
+  const unreadCounts = conv.unreadCounts;
+  const unreadCount =
+    unreadCounts instanceof Map
+      ? (unreadCounts.get(currentUserId) ?? 0)
+      : (unreadCounts?.[currentUserId] ?? 0);
 
   return {
     id: conv._id.toString(),
     isGroup: Boolean(conv.isGroup),
     name: conv.name ?? "",
-    participants: (conv.participants ?? []).map((p) => ({
-      id: p._id.toString(),
-      name: p.name,
-      email: p.email,
-    })),
+    participants: (conv.participants ?? []).map(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (p: any) => ({
+        id: p._id.toString(),
+        name: p.name,
+        email: p.email,
+      })
+    ),
     lastMessage: conv.lastMessage
       ? {
           id: conv.lastMessage._id.toString(),
           text: conv.lastMessage.text ?? "",
           imageUrl: conv.lastMessage.imageUrl ?? "",
           senderName: conv.lastMessage.sender?.name ?? "",
-          createdAt: conv.lastMessage.createdAt.toISOString(),
+          createdAt: new Date(conv.lastMessage.createdAt).toISOString(),
         }
       : null,
     unreadCount,
-    updatedAt: conv.updatedAt.toISOString(),
+    updatedAt: new Date(conv.updatedAt).toISOString(),
   };
 }
 
@@ -71,9 +50,8 @@ export async function GET() {
 
   try {
     await connectDb();
-    const conversations = await Conversation.find({
-      participants: currentUserId,
-    })
+
+    const chats = await Conversation.find({ participants: currentUserId })
       .populate("participants", "_id name email")
       .populate({
         path: "lastMessage",
@@ -84,11 +62,8 @@ export async function GET() {
       .lean();
 
     return NextResponse.json({
-      conversations: conversations.map((c) =>
-        serializeConversation(
-          c as unknown as Parameters<typeof serializeConversation>[0],
-          currentUserId
-        )
+      conversations: chats.map((chat) =>
+        formatConversation(chat, currentUserId)
       ),
     });
   } catch (error) {
@@ -110,10 +85,9 @@ export async function POST(req: NextRequest) {
   try {
     await connectDb();
     const body = await req.json();
-    const recipientId =
-      typeof body?.recipientId === "string" ? body.recipientId.trim() : "";
+    const recipientId = body?.recipientId?.trim?.() || "";
 
-    if (!recipientId || !mongoose.Types.ObjectId.isValid(recipientId)) {
+    if (!mongoose.Types.ObjectId.isValid(recipientId)) {
       return NextResponse.json(
         { message: "Valid recipientId is required" },
         { status: 400 }
@@ -135,8 +109,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Find-or-Create 1-on-1 conversation
-    let existing = await Conversation.findOne({
+    // Reuse existing 1-on-1 chat if one already exists
+    const existing = await Conversation.findOne({
       isGroup: false,
       participants: { $all: [currentUserId, recipientId], $size: 2 },
     })
@@ -151,29 +125,24 @@ export async function POST(req: NextRequest) {
     if (existing) {
       return NextResponse.json({
         created: false,
-        conversation: serializeConversation(
-          existing as unknown as Parameters<typeof serializeConversation>[0],
-          currentUserId
-        ),
+        conversation: formatConversation(existing, currentUserId),
       });
     }
 
-    const createdDoc = await Conversation.create({
+    // Otherwise create a new 1-on-1 chat
+    const created = await Conversation.create({
       participants: [currentUserId, recipientId],
       isGroup: false,
     });
 
-    existing = await Conversation.findById(createdDoc._id)
+    const populated = await Conversation.findById(created._id)
       .populate("participants", "_id name email")
       .lean();
 
     return NextResponse.json(
       {
         created: true,
-        conversation: serializeConversation(
-          existing as unknown as Parameters<typeof serializeConversation>[0],
-          currentUserId
-        ),
+        conversation: formatConversation(populated, currentUserId),
       },
       { status: 201 }
     );
@@ -181,6 +150,61 @@ export async function POST(req: NextRequest) {
     console.error("POST /api/conversations error:", error);
     return NextResponse.json(
       { message: "Failed to create conversation" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  const session = await auth();
+  const currentUserId = session?.user?.id;
+  if (!currentUserId) {
+    return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
+  }
+
+  try {
+    await connectDb();
+    const body = await req.json();
+    const conversationId = body?.conversationId?.trim?.() || "";
+
+    if (!mongoose.Types.ObjectId.isValid(conversationId)) {
+      return NextResponse.json(
+        { message: "Valid conversationId is required" },
+        { status: 400 }
+      );
+    }
+
+    const chat = await Conversation.findById(conversationId)
+      .select("participants")
+      .lean();
+    if (!chat) {
+      return NextResponse.json(
+        { message: "Conversation not found" },
+        { status: 404 }
+      );
+    }
+
+    const isMember = chat.participants.some(
+      (id) => id.toString() === currentUserId
+    );
+    if (!isMember) {
+      return NextResponse.json({ message: "Forbidden" }, { status: 403 });
+    }
+
+    await Conversation.updateOne(
+      { _id: conversationId },
+      { $set: { [`unreadCounts.${currentUserId}`]: 0 } }
+    );
+    await Message.updateMany(
+      { conversation: conversationId, readBy: { $ne: currentUserId } },
+      { $addToSet: { readBy: currentUserId } }
+    );
+
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    console.error("PATCH /api/conversations error:", error);
+    return NextResponse.json(
+      { message: "Failed to mark conversation as read" },
       { status: 500 }
     );
   }

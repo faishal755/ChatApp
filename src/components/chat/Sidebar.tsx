@@ -3,6 +3,8 @@
 import React, { useEffect, useState } from "react";
 import { signOut } from "next-auth/react";
 import {
+  Bell,
+  BellOff,
   Loader2,
   LogOut,
   MessageCircle,
@@ -15,7 +17,7 @@ import {
   getConversationDisplay,
   getInitials,
 } from "@/lib/chat-display";
-import type { ChatConversation, ChatUser } from "@/types/chat";
+import type { ChatConversation, ChatUser, TypingUser } from "@/types/chat";
 
 interface SidebarProps {
   currentUser: ChatUser;
@@ -23,6 +25,10 @@ interface SidebarProps {
   activeConversationId: string | null;
   loadingConversations: boolean;
   socketConnected: boolean;
+  typingByConversation?: Record<string, TypingUser[]>;
+  notificationsEnabled?: boolean;
+  notificationPermission?: NotificationPermission | "unsupported";
+  onToggleNotifications?: () => void;
   onSelectConversation: (conversationId: string) => void;
   onStartConversation: (recipientId: string) => Promise<void>;
 }
@@ -33,6 +39,10 @@ export default function Sidebar({
   activeConversationId,
   loadingConversations,
   socketConnected,
+  typingByConversation = {},
+  notificationsEnabled = true,
+  notificationPermission = "default",
+  onToggleNotifications,
   onSelectConversation,
   onStartConversation,
 }: SidebarProps) {
@@ -45,30 +55,27 @@ export default function Sidebar({
   useEffect(() => {
     if (!searchOpen) return;
 
-    const controller = new AbortController();
+    let cancelled = false;
     const timer = setTimeout(async () => {
       setSearching(true);
       try {
         const res = await fetch(
-          `/api/users?q=${encodeURIComponent(query.trim())}`,
-          { signal: controller.signal }
+          `/api/users?q=${encodeURIComponent(query.trim())}`
         );
-        if (res.ok) {
+        if (res.ok && !cancelled) {
           const data = await res.json();
           setSearchResults(data.users ?? []);
         }
       } catch (err) {
-        if ((err as Error).name !== "AbortError") {
-          console.error("User search failed:", err);
-        }
+        console.error("User search failed:", err);
       } finally {
-        setSearching(false);
+        if (!cancelled) setSearching(false);
       }
     }, 250);
 
     return () => {
+      cancelled = true;
       clearTimeout(timer);
-      controller.abort();
     };
   }, [query, searchOpen]);
 
@@ -116,14 +123,41 @@ export default function Sidebar({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => signOut({ callbackUrl: "/login" })}
-          title="Sign out"
-          className="p-2 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer shrink-0"
-        >
-          <LogOut className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {onToggleNotifications && (
+            <button
+              type="button"
+              onClick={onToggleNotifications}
+              title={
+                notificationsEnabled
+                  ? notificationPermission === "granted"
+                    ? "Notifications on"
+                    : "Sound on (click to allow desktop alerts)"
+                  : "Notifications muted"
+              }
+              className={`p-2 rounded-lg transition cursor-pointer ${
+                notificationsEnabled
+                  ? "text-green-700 bg-green-50 hover:bg-green-100"
+                  : "text-gray-400 hover:text-gray-600 hover:bg-gray-100"
+              }`}
+            >
+              {notificationsEnabled ? (
+                <Bell className="w-4 h-4" />
+              ) : (
+                <BellOff className="w-4 h-4" />
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => signOut({ callbackUrl: "/login" })}
+            title="Sign out"
+            className="p-2 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* User Search */}
@@ -247,11 +281,19 @@ export default function Sidebar({
                     currentUser.id
                   );
                   const isActive = conv.id === activeConversationId;
+                  const typingUsers = typingByConversation[conv.id] ?? [];
+                  const isTyping = typingUsers.length > 0;
+                  const unreadCount = conv.unreadCount ?? 0;
                   const preview = conv.lastMessage?.text
                     ? conv.lastMessage.text
                     : conv.lastMessage?.imageUrl
                       ? "Sent an image"
                       : "No messages yet";
+
+                  const typingText =
+                    conv.isGroup && typingUsers.length === 1
+                      ? `${typingUsers[0].userName} is typing...`
+                      : "typing...";
 
                   return (
                     <li key={conv.id}>
@@ -273,14 +315,40 @@ export default function Sidebar({
                               {title}
                             </p>
                             {conv.lastMessage?.createdAt && (
-                              <span className="text-[11px] text-gray-400 shrink-0">
+                              <span
+                                className={`text-[11px] shrink-0 ${
+                                  unreadCount > 0
+                                    ? "text-green-600 font-semibold"
+                                    : "text-gray-400"
+                                }`}
+                              >
                                 {formatMessageTime(conv.lastMessage.createdAt)}
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-gray-500 truncate mt-0.5">
-                            {preview}
-                          </p>
+                          <div className="flex items-center justify-between gap-2 mt-0.5">
+                            {isTyping ? (
+                              <p className="text-xs font-medium text-green-600 italic truncate flex items-center gap-1">
+                                <span className="inline-block w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse shrink-0" />
+                                {typingText}
+                              </p>
+                            ) : (
+                              <p
+                                className={`text-xs truncate ${
+                                  unreadCount > 0
+                                    ? "text-gray-900 font-medium"
+                                    : "text-gray-500"
+                                }`}
+                              >
+                                {preview}
+                              </p>
+                            )}
+                            {unreadCount > 0 && (
+                              <span className="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-green-600 text-white text-[10px] font-bold shrink-0">
+                                {unreadCount > 99 ? "99+" : unreadCount}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </button>
                     </li>

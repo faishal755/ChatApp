@@ -1,5 +1,6 @@
 import express from "express";
 import dotenv from "dotenv";
+import dns from "dns";
 import mongoose from "mongoose";
 import http from "http";
 import cors from "cors";
@@ -11,109 +12,137 @@ import { verifySocketToken } from "./utils/token.js";
 
 dotenv.config();
 
+// fix windows dns for mongodb+srv
+if (process.platform === "win32") {
+  try {
+    dns.setDefaultResultOrder?.("ipv4first");
+    dns.setServers(["8.8.8.8", "8.8.4.4"]);
+  } catch (e) {
+    console.warn("dns setup failed:", e);
+  }
+}
+
 const port = process.env.PORT || 5000;
 const mongodbUrl = process.env.MONGODB_URI;
-const rawOrigins = process.env.NEXT_BASE_URL || "http://localhost:3000";
-const allowedOrigins = rawOrigins
+const envOrigins = (process.env.NEXT_BASE_URL || "")
   .split(",")
-  .map((origin) => origin.trim())
+  .map((url) => url.trim())
   .filter(Boolean);
-
-const corsOrigin = allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins;
-
-const connectDb = async () => {
-  if (!mongodbUrl) {
-    console.error("MONGODB_URI is not configured");
-    return;
-  }
-  try {
-    await mongoose.connect(mongodbUrl);
-    console.log("db connected");
-  } catch (error) {
-    console.log(`db error ${error}`);
-  }
-};
+const allowedOrigins = [
+  ...new Set(["http://localhost:3000", "http://127.0.0.1:3000", ...envOrigins]),
+];
 
 const app = express();
-app.use(cors({ origin: corsOrigin, credentials: true }));
+app.use(cors({ origin: allowedOrigins, credentials: true }));
+app.use(express.json());
 
 app.get("/health", (_req, res) => {
-  res.json({ ok: true, service: "socket-server" });
+  res.json({
+    ok: mongoose.connection.readyState === 1,
+    dbState: mongoose.connection.readyState,
+    service: "socket-server",
+  });
 });
 
 const server = http.createServer(app);
-
 const io = new Server(server, {
   cors: {
-    origin: corsOrigin,
+    origin: allowedOrigins,
     methods: ["GET", "POST"],
     credentials: true,
   },
 });
 
-const convRoom = (conversationId) => `conversation:${conversationId}`;
-const userRoom = (userId) => `user:${userId}`;
+// used by /api/messages when socket is offline on client
+app.post("/internal/new-message", (req, res) => {
+  const secret = process.env.SOCKET_JWT_SECRET || process.env.AUTH_SECRET;
+  if (!secret || req.headers["x-internal-secret"] !== secret) {
+    return res.status(401).json({ ok: false, error: "Unauthorized" });
+  }
 
-// Authenticate every Socket.io connection using the signed token from Next.js
+  const { message, participantIds } = req.body || {};
+  if (!message?.conversationId || !Array.isArray(participantIds)) {
+    return res.status(400).json({ ok: false, error: "Invalid payload" });
+  }
+
+  const rooms = [
+    `conversation:${message.conversationId}`,
+    ...participantIds.map((id) => `user:${id}`),
+  ];
+  io.to(rooms).emit("new-message", message);
+  return res.json({ ok: true });
+});
+
 io.use((socket, next) => {
   try {
     const token = socket.handshake.auth?.token;
-    const decoded = verifySocketToken(token);
-    socket.userId = decoded.sub;
-    socket.user = {
-      id: decoded.sub,
-      name: decoded.name || "",
-      email: decoded.email || "",
-    };
+    const user = verifySocketToken(token);
+    socket.userId = user.sub;
+    socket.userName = user.name || "Someone";
     next();
   } catch (error) {
     next(new Error("Unauthorized: " + error.message));
   }
 });
 
-io.on("connection", async (socket) => {
+io.on("connection", (socket) => {
   const currentUserId = socket.userId;
-  console.log(`Socket connected: ${socket.id} (user ${currentUserId})`);
+  const currentUserName = socket.userName;
+  console.log("User connected:", currentUserId);
 
-  socket.join(userRoom(currentUserId));
+  const chatMembers = new Map();
+  const typingIn = new Set();
 
-  try {
-    const userConversations = await Conversation.find({
-      participants: currentUserId,
-    })
-      .select("_id")
-      .lean();
-
-    for (const conv of userConversations) {
-      socket.join(convRoom(conv._id.toString()));
-    }
-  } catch (error) {
-    console.error("Socket setup error:", error);
+  function getRooms(conversationId) {
+    const participants = chatMembers.get(conversationId) || [];
+    return [
+      `conversation:${conversationId}`,
+      ...participants.map((id) => `user:${id}`),
+    ];
   }
+
+  async function checkMember(conversationId) {
+    if (!mongoose.Types.ObjectId.isValid(conversationId)) {
+      return { ok: false, error: "Invalid conversationId" };
+    }
+    if (chatMembers.has(conversationId)) {
+      return { ok: true };
+    }
+
+    const chat = await Conversation.findById(conversationId)
+      .select("participants")
+      .lean();
+    if (!chat) {
+      return { ok: false, error: "Conversation not found" };
+    }
+
+    const ids = (chat.participants || []).map((id) => id.toString());
+    if (!ids.includes(currentUserId)) {
+      return { ok: false, error: "Forbidden" };
+    }
+
+    chatMembers.set(conversationId, ids);
+    return { ok: true };
+  }
+
+  function sendStopTyping(conversationId) {
+    if (!typingIn.has(conversationId)) return;
+    typingIn.delete(conversationId);
+    socket.to(getRooms(conversationId)).emit("user-stop-typing", {
+      conversationId,
+      userId: currentUserId,
+    });
+  }
+
+  socket.join(`user:${currentUserId}`);
 
   socket.on("join-conversation", async (conversationId, callback) => {
     try {
-      if (
-        typeof conversationId !== "string" ||
-        !mongoose.Types.ObjectId.isValid(conversationId)
-      ) {
-        callback?.({ ok: false, error: "Invalid conversationId" });
-        return;
+      const check = await checkMember(conversationId);
+      if (!check.ok) {
+        return callback?.({ ok: false, error: check.error });
       }
-
-      const conv = await Conversation.findById(conversationId)
-        .select("participants")
-        .lean();
-
-      const isMember = conv?.participants?.some(
-        (p) => p.toString() === currentUserId
-      );
-      if (!isMember) {
-        callback?.({ ok: false, error: "Forbidden" });
-        return;
-      }
-
-      socket.join(convRoom(conversationId));
+      socket.join(`conversation:${conversationId}`);
       callback?.({ ok: true });
     } catch (error) {
       console.error("join-conversation error:", error);
@@ -123,45 +152,83 @@ io.on("connection", async (socket) => {
 
   socket.on("leave-conversation", (conversationId) => {
     if (typeof conversationId === "string") {
-      socket.leave(convRoom(conversationId));
+      sendStopTyping(conversationId);
+      socket.leave(`conversation:${conversationId}`);
     }
   });
 
-  // Save and Emit pattern: store in MongoDB first, then broadcast to room + participants
+  socket.on("typing", async (payload) => {
+    try {
+      const conversationId = payload?.conversationId?.trim?.() || "";
+      const check = await checkMember(conversationId);
+      if (!check.ok) return;
+
+      typingIn.add(conversationId);
+      socket.to(getRooms(conversationId)).emit("user-typing", {
+        conversationId,
+        userId: currentUserId,
+        userName: currentUserName,
+      });
+    } catch (error) {
+      console.error("typing error:", error);
+    }
+  });
+
+  socket.on("stop-typing", (payload) => {
+    const conversationId = payload?.conversationId?.trim?.() || "";
+    if (conversationId) {
+      sendStopTyping(conversationId);
+    }
+  });
+
+  socket.on("mark-read", async (payload, callback) => {
+    try {
+      const conversationId = payload?.conversationId?.trim?.() || "";
+      const check = await checkMember(conversationId);
+      if (!check.ok) {
+        return callback?.({ ok: false, error: check.error });
+      }
+
+      await Conversation.updateOne(
+        { _id: conversationId },
+        { $set: { [`unreadCounts.${currentUserId}`]: 0 } }
+      );
+      await Message.updateMany(
+        { conversation: conversationId, readBy: { $ne: currentUserId } },
+        { $addToSet: { readBy: currentUserId } }
+      );
+
+      io.to([`user:${currentUserId}`, `conversation:${conversationId}`]).emit(
+        "conversation-read",
+        { conversationId, userId: currentUserId }
+      );
+      callback?.({ ok: true });
+    } catch (error) {
+      console.error("mark-read error:", error);
+      callback?.({ ok: false, error: "Failed to mark read" });
+    }
+  });
+
   socket.on("send-message", async (payload, callback) => {
     try {
-      const conversationId =
-        typeof payload?.conversationId === "string"
-          ? payload.conversationId.trim()
-          : "";
-      const text = typeof payload?.text === "string" ? payload.text.trim() : "";
+      const conversationId = payload?.conversationId?.trim?.() || "";
+      const text = payload?.text?.trim?.() || "";
 
-      if (
-        !conversationId ||
-        !mongoose.Types.ObjectId.isValid(conversationId)
-      ) {
-        callback?.({ ok: false, error: "Valid conversationId is required" });
-        return;
+      if (!mongoose.Types.ObjectId.isValid(conversationId) || !text) {
+        return callback?.({ ok: false, error: "Invalid message data" });
       }
 
-      if (!text) {
-        callback?.({ ok: false, error: "Message text is required" });
-        return;
+      const chat = await Conversation.findById(conversationId);
+      if (!chat) {
+        return callback?.({ ok: false, error: "Conversation not found" });
       }
 
-      const conversation = await Conversation.findById(conversationId);
-      if (!conversation) {
-        callback?.({ ok: false, error: "Conversation not found" });
-        return;
+      const participantIds = chat.participants.map((id) => id.toString());
+      if (!participantIds.includes(currentUserId)) {
+        return callback?.({ ok: false, error: "Forbidden" });
       }
 
-      const isMember = conversation.participants.some(
-        (p) => p.toString() === currentUserId
-      );
-      if (!isMember) {
-        callback?.({ ok: false, error: "Forbidden" });
-        return;
-      }
+      chatMembers.set(conversationId, participantIds);
 
       const message = await Message.create({
         conversation: conversationId,
@@ -170,40 +237,43 @@ io.on("connection", async (socket) => {
         readBy: [currentUserId],
       });
 
-      conversation.lastMessage = message._id;
-      for (const participantId of conversation.participants) {
-        const pid = participantId.toString();
+      if (!chat.unreadCounts) {
+        chat.unreadCounts = new Map();
+      }
+      chat.lastMessage = message._id;
+      for (const pid of participantIds) {
         if (pid !== currentUserId) {
-          const prev = conversation.unreadCounts.get(pid) ?? 0;
-          conversation.unreadCounts.set(pid, prev + 1);
+          chat.unreadCounts.set(pid, (chat.unreadCounts.get(pid) ?? 0) + 1);
         }
       }
-      await conversation.save();
+      await chat.save();
 
-      const populated = await Message.findById(message._id)
+      const saved = await Message.findById(message._id)
         .populate("sender", "_id name email")
         .lean();
 
-      const serialized = {
-        id: populated._id.toString(),
-        conversationId: populated.conversation.toString(),
+      const cleanMessage = {
+        id: saved._id.toString(),
+        conversationId: saved.conversation.toString(),
         sender: {
-          id: populated.sender._id.toString(),
-          name: populated.sender.name,
-          email: populated.sender.email,
+          id: saved.sender._id.toString(),
+          name: saved.sender.name,
+          email: saved.sender.email,
         },
-        text: populated.text ?? "",
-        imageUrl: populated.imageUrl ?? "",
-        createdAt: populated.createdAt.toISOString(),
+        text: saved.text || "",
+        imageUrl: saved.imageUrl || "",
+        createdAt: saved.createdAt.toISOString(),
       };
 
-      const targetRooms = [
-        convRoom(conversationId),
-        ...conversation.participants.map((p) => userRoom(p.toString())),
+      sendStopTyping(conversationId);
+
+      const rooms = [
+        `conversation:${conversationId}`,
+        ...participantIds.map((id) => `user:${id}`),
       ];
 
-      io.to(targetRooms).emit("new-message", serialized);
-      callback?.({ ok: true, message: serialized });
+      io.to(rooms).emit("new-message", cleanMessage);
+      callback?.({ ok: true, message: cleanMessage });
     } catch (error) {
       console.error("send-message error:", error);
       callback?.({ ok: false, error: "Failed to send message" });
@@ -211,11 +281,48 @@ io.on("connection", async (socket) => {
   });
 
   socket.on("disconnect", () => {
-    console.log(`Socket disconnected: ${socket.id} (user ${currentUserId})`);
+    for (const cid of typingIn) {
+      sendStopTyping(cid);
+    }
+    console.log("User disconnected:", currentUserId);
   });
+
+  // join existing chats after socket listeners are ready
+  Conversation.find({ participants: currentUserId })
+    .select("_id participants")
+    .lean()
+    .then((myChats) => {
+      for (const chat of myChats) {
+        const cid = chat._id.toString();
+        chatMembers.set(
+          cid,
+          (chat.participants || []).map((id) => id.toString())
+        );
+        socket.join(`conversation:${cid}`);
+      }
+    })
+    .catch((error) => {
+      console.error("Failed to join chat rooms:", error);
+    });
 });
 
-server.listen(port, () => {
-  console.log(`Socket server listening on port ${port}`);
-  connectDb();
-});
+async function start() {
+  if (!mongodbUrl) {
+    console.error("MONGODB_URI is not configured");
+    process.exit(1);
+  }
+
+  try {
+    await mongoose.connect(mongodbUrl, { serverSelectionTimeoutMS: 10000 });
+    console.log("MongoDB connected");
+  } catch (error) {
+    console.error("MongoDB connection error:", error);
+    process.exit(1);
+  }
+
+  server.listen(port, () => {
+    console.log(`Socket server listening on port ${port}`);
+  });
+}
+
+start();
