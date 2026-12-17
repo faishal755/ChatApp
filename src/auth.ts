@@ -70,4 +70,5 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     maxAge: 5 * 24 * 60 * 60 * 1000,
   },
   secret: process.env.AUTH_SECRET,
+  trustHost: true,
 });
