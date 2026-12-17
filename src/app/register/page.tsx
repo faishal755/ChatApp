@@ -42,6 +42,9 @@ export default function RegisterPage() {
         email: email.trim().toLowerCase(),
         sent: data.emailSent ? "1" : "0",
       });
+      if (data.expiresAt) {
+        params.set("expiresAt", data.expiresAt);
+      }
       router.push(`/verify-email?${params.toString()}`);
     } catch {
       setError("Something went wrong. Please try again.");

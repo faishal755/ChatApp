@@ -2,7 +2,8 @@ import crypto from "crypto";
 import type { IUser } from "@/models/user.model";
 import { sendVerificationOtpEmail } from "@/lib/mailer";
 
-const OTP_TTL_MS = 10 * 60 * 1000;
+export const OTP_TTL_SECONDS = 30;
+const OTP_TTL_MS = OTP_TTL_SECONDS * 1000;
 
 export function hashOtp(otp: string): string {
   const secret = process.env.AUTH_SECRET || "chat-app-otp-fallback";
@@ -18,11 +19,17 @@ export function verifyOtpHash(otp: string, storedHash: string): boolean {
 
 export async function issueVerificationOtp(
   user: IUser
-): Promise<{ delivered: boolean }> {
+): Promise<{ delivered: boolean; expiresAt: string }> {
   const otp = crypto.randomInt(100000, 1000000).toString();
+  const expiresAtDate = new Date(Date.now() + OTP_TTL_MS);
   user.otp = hashOtp(otp);
-  user.otpExpiresAt = new Date(Date.now() + OTP_TTL_MS);
+  user.otpExpiresAt = expiresAtDate;
   await user.save();
 
-  return sendVerificationOtpEmail(user.email, user.name, otp);
+  const { delivered } = await sendVerificationOtpEmail(
+    user.email,
+    user.name,
+    otp
+  );
+  return { delivered, expiresAt: expiresAtDate.toISOString() };
 }

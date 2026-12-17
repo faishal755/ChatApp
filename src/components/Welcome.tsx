@@ -33,8 +33,7 @@ function Welcome({ onNext }: WelcomeProps) {
         transition={{ duration: 0.6, delay: 0.3 }}
         className="mt-2 text-gray-700 text-lg md:text-xl max-w-lg"
       >
-        Welcome to ChatApp . Tap &quot;Next&quot; to
-        signIn and continue to chat across the world.
+        Welcome to ChatApp. Tap &quot;Next&quot; to sign in and start chatting in real time.
       </motion.p>
 
       <motion.div

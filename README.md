@@ -1,29 +1,27 @@
-# Real-time Chat App (Next.js + Socket.io + MongoDB)
+# ChatApp
 
-A full-stack real-time chat application built with Next.js 16 (App Router), NextAuth v5, MongoDB/Mongoose, and a dedicated Express + Socket.io server.
+A real-time chat application built with Next.js (App Router), NextAuth v5, MongoDB, and a separate Express + Socket.io server.
 
-## Features
+## What it does
 
-- **Authentication & Email OTP**: Register, verify email via 6-digit OTP (SMTP or terminal fallback), login, and protected routes with NextAuth Credentials & JWT sessions.
-- **1-on-1 & Group Chats**: User search, find-or-create 1-on-1 chats, group creation, and admin-only member additions.
-- **Real-time Messaging**: Authenticated Socket.io connections, per-conversation rooms, and Save-and-Emit persistence with REST fallback.
-- **Presence, Typing, Read Receipts & Notifications**: Live online/offline indicators, typing indicators, unread badge clearing, sound alerts, and browser notifications.
-- **Paginated History, Image Sharing & Private Chat Controls**: Cursor-based older message loading, image uploads (Cloudinary in production, `public/uploads/` fallback locally), disappearing message timers, and clear/delete chat controls.
+- Sign up with email OTP verification and sign in with NextAuth credentials
+- Search users and start 1-on-1 chats or create group chats (with admin-only member adds)
+- Send real-time text and image messages over Socket.io with REST fallback
+- Online/offline status, typing indicators, unread counts, and sound/browser alerts
+- Cursor pagination for older messages, disappearing message timers, and clear/delete options for private chats
 
-## Local Development
+## Running locally
 
-1. Configure environment variables:
-   - Root `.env.local` (see `.env.example`)
-   - `socket-server/.env` (see `socket-server/.env.example`, with matching `AUTH_SECRET` and `MONGODB_URI`)
+1. Set up `.env.local` in the root folder (see `.env.example`) and `socket-server/.env` (see `socket-server/.env.example`, using the same `MONGODB_URI` and `AUTH_SECRET`).
 
-2. Start the Socket.io server (Terminal 1):
+2. Start the socket server:
    ```bash
    cd socket-server
    npm install
    npm run dev
    ```
 
-3. Start the Next.js app (Terminal 2):
+3. Start the Next.js app in another terminal:
    ```bash
    npm install
    npm run dev
@@ -31,20 +29,17 @@ A full-stack real-time chat application built with Next.js 16 (App Router), Next
 
 4. Open `http://localhost:3000`.
 
-## Deployment (Render / Vercel + Cloudinary)
+## Deployment (Render)
 
-1. **Deploy `socket-server` (Render / Railway / Fly.io)**:
-   - Root directory: `socket-server`
-   - Build command: `npm install`
-   - Start command: `npm start`
-   - Env vars: `MONGODB_URI`, `AUTH_SECRET`, `NEXT_BASE_URL=https://your-app-url` (supports comma-separated origins)
+Create two Web Services from this repo:
 
-2. **Deploy Next.js client (Render / Vercel)**:
-   - Root directory: `.`
-   - Env vars:
-     - `MONGODB_URI`
-     - `AUTH_SECRET` (same value as `socket-server`)
-     - `AUTH_TRUST_HOST=true` (also enabled via `trustHost: true` in `src/auth.ts`)
-     - `NEXT_PUBLIC_SOCKET_URL=https://your-socket-server.onrender.com`
-     - `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` (recommended for persistent image uploads)
-     - Optional SMTP vars: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`
+1. **Socket server** (`Root Directory: socket-server`)
+   - Build: `npm install`
+   - Start: `npm start`
+   - Env: `MONGODB_URI`, `AUTH_SECRET`, `NEXT_BASE_URL`
+
+2. **Next.js app** (`Root Directory: .`)
+   - Build: `npm install && npm run build`
+   - Start: `npm start`
+   - Env: `MONGODB_URI`, `AUTH_SECRET`, `AUTH_TRUST_HOST=true`, `NEXT_PUBLIC_SOCKET_URL`
+   - Optional: `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` for image hosting, and `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` for OTP emails

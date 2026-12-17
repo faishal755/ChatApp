@@ -4,6 +4,7 @@ export function createChatSocket(socketUrl: string, token: string): Socket {
   return io(socketUrl, {
     auth: { token },
     autoConnect: false,
-    transports: ["websocket", "polling"],
+    transports: ["polling", "websocket"],
+    timeout: 20000,
   });
 }
