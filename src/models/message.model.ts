@@ -7,6 +7,7 @@ export interface IMessage extends Document {
   text: string;
   imageUrl: string;
   readBy: mongoose.Types.ObjectId[];
+  expiresAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -39,11 +40,16 @@ const messageSchema = new mongoose.Schema<IMessage>(
         ref: "User",
       },
     ],
+    expiresAt: {
+      type: Date,
+      default: null,
+    },
   },
   { timestamps: true }
 );
 
 messageSchema.index({ conversation: 1, createdAt: -1 });
+messageSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 const Message: Model<IMessage> =
   mongoose.models.Message ||

@@ -28,11 +28,16 @@ const messageSchema = new mongoose.Schema(
         ref: "User",
       },
     ],
+    expiresAt: {
+      type: Date,
+      default: null,
+    },
   },
   { timestamps: true }
 );
 
 messageSchema.index({ conversation: 1, createdAt: -1 });
+messageSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 const Message =
   mongoose.models.Message || mongoose.model("Message", messageSchema);

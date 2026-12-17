@@ -8,6 +8,7 @@ export interface IConversation extends Document {
   groupAvatar: string;
   admin: mongoose.Types.ObjectId | null;
   lastMessage: mongoose.Types.ObjectId | null;
+  disappearingSeconds: number;
   unreadCounts: Map<string, number>;
   createdAt: Date;
   updatedAt: Date;
@@ -44,6 +45,10 @@ const conversationSchema = new mongoose.Schema<IConversation>(
       type: mongoose.Schema.Types.ObjectId,
       ref: "Message",
       default: null,
+    },
+    disappearingSeconds: {
+      type: Number,
+      default: 0,
     },
     unreadCounts: {
       type: Map,

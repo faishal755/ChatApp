@@ -1,21 +1,32 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { Suspense, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
-import { Loader2, Lock, Mail, MessageCircle } from "lucide-react";
+import {
+  CheckCircle2,
+  Loader2,
+  Lock,
+  Mail,
+  MessageCircle,
+} from "lucide-react";
 
-export default function LoginPage() {
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const verified = searchParams.get("verified") === "1";
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [needsVerification, setNeedsVerification] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setNeedsVerification(false);
     setLoading(true);
 
     try {
@@ -24,6 +35,13 @@ export default function LoginPage() {
         password,
         redirect: false,
       });
+
+      if (result?.code === "EMAIL_NOT_VERIFIED") {
+        setNeedsVerification(true);
+        setError("Please verify your email address before signing in.");
+        setLoading(false);
+        return;
+      }
 
       if (result?.error) {
         setError("Invalid email or password");
@@ -50,9 +68,24 @@ export default function LoginPage() {
           Sign in to continue to ChatApp.
         </p>
 
+        {verified && (
+          <div className="mb-4 rounded-xl bg-green-50 border border-green-200 px-4 py-3 text-sm text-green-800 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-green-600 shrink-0" />
+            <span>Email verified! You can sign in now.</span>
+          </div>
+        )}
+
         {error && (
-          <div className="mb-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
-            {error}
+          <div className="mb-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700 space-y-2">
+            <p>{error}</p>
+            {needsVerification && (
+              <Link
+                href={`/verify-email?email=${encodeURIComponent(email.trim().toLowerCase())}`}
+                className="inline-block font-semibold text-green-700 hover:underline"
+              >
+                Verify email now &rarr;
+              </Link>
+            )}
           </div>
         )}
 
@@ -118,5 +151,19 @@ export default function LoginPage() {
         </p>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center text-gray-600">
+          Loading...
+        </div>
+      }
+    >
+      <LoginForm />
+    </Suspense>
   );
 }

@@ -15,6 +15,7 @@ export interface ChatMessage {
   sender: ChatUser;
   text: string;
   imageUrl?: string;
+  expiresAt?: string | null;
   createdAt: string;
 }
 
@@ -22,6 +23,8 @@ export interface ChatConversation {
   id: string;
   isGroup: boolean;
   name: string;
+  adminId: string | null;
+  disappearingSeconds: number;
   participants: ChatUser[];
   lastMessage: {
     id: string;

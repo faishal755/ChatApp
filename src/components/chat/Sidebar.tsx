@@ -10,6 +10,7 @@ import {
   MessageCircle,
   Search,
   UserPlus,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -17,6 +18,7 @@ import {
   getConversationDisplay,
   getInitials,
 } from "@/lib/chat-display";
+import { formatNewMessageCount } from "@/lib/notifications";
 import type { ChatConversation, ChatUser, TypingUser } from "@/types/chat";
 
 interface SidebarProps {
@@ -25,12 +27,14 @@ interface SidebarProps {
   activeConversationId: string | null;
   loadingConversations: boolean;
   socketConnected: boolean;
+  onlineUserIds: Set<string>;
   typingByConversation?: Record<string, TypingUser[]>;
   notificationsEnabled?: boolean;
   notificationPermission?: NotificationPermission | "unsupported";
   onToggleNotifications?: () => void;
   onSelectConversation: (conversationId: string) => void;
   onStartConversation: (recipientId: string) => Promise<void>;
+  onOpenCreateGroup: () => void;
 }
 
 export default function Sidebar({
@@ -39,18 +43,25 @@ export default function Sidebar({
   activeConversationId,
   loadingConversations,
   socketConnected,
+  onlineUserIds,
   typingByConversation = {},
   notificationsEnabled = true,
   notificationPermission = "default",
   onToggleNotifications,
   onSelectConversation,
   onStartConversation,
+  onOpenCreateGroup,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchResults, setSearchResults] = useState<ChatUser[]>([]);
   const [searching, setSearching] = useState(false);
   const [startingUserId, setStartingUserId] = useState<string | null>(null);
+
+  const totalUnread = conversations.reduce(
+    (sum, conv) => sum + (conv.unreadCount ?? 0),
+    0
+  );
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -209,51 +220,79 @@ export default function Sidebar({
               </p>
             ) : (
               <ul className="space-y-1">
-                {searchResults.map((user) => (
-                  <li key={user.id}>
-                    <button
-                      type="button"
-                      disabled={startingUserId === user.id}
-                      onClick={() => handlePickUser(user.id)}
-                      className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl hover:bg-green-50 text-left transition cursor-pointer disabled:opacity-60"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center text-xs font-bold shrink-0">
-                          {getInitials(user.name)}
+                {searchResults.map((user) => {
+                  const isOnline = onlineUserIds.has(user.id);
+                  return (
+                    <li key={user.id}>
+                      <button
+                        type="button"
+                        disabled={startingUserId === user.id}
+                        onClick={() => handlePickUser(user.id)}
+                        className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl hover:bg-green-50 text-left transition cursor-pointer disabled:opacity-60"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="relative shrink-0">
+                            <div className="w-9 h-9 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center text-xs font-bold">
+                              {getInitials(user.name)}
+                            </div>
+                            {isOnline && (
+                              <span
+                                title="Online"
+                                className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-green-500 ring-2 ring-white"
+                              />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-gray-900 truncate">
+                              {user.name}
+                            </p>
+                            <p className="text-xs text-gray-500 truncate">
+                              {user.email}
+                            </p>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-gray-900 truncate">
-                            {user.name}
-                          </p>
-                          <p className="text-xs text-gray-500 truncate">
-                            {user.email}
-                          </p>
-                        </div>
-                      </div>
-                      {startingUserId === user.id ? (
-                        <Loader2 className="w-4 h-4 animate-spin text-green-600 shrink-0" />
-                      ) : (
-                        <UserPlus className="w-4 h-4 text-green-600 shrink-0" />
-                      )}
-                    </button>
-                  </li>
-                ))}
+                        {startingUserId === user.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin text-green-600 shrink-0" />
+                        ) : (
+                          <UserPlus className="w-4 h-4 text-green-600 shrink-0" />
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
         ) : (
           <div className="p-2">
-            <div className="px-2 py-1.5 flex items-center justify-between">
-              <p className="text-xs font-semibold uppercase tracking-wider text-gray-400">
-                Chats
-              </p>
-              <button
-                type="button"
-                onClick={() => setSearchOpen(true)}
-                className="text-xs font-medium text-green-700 hover:underline cursor-pointer"
-              >
-                + New Chat
-              </button>
+            <div className="px-2 py-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <p className="text-xs font-semibold uppercase tracking-wider text-gray-400">
+                  Chats
+                </p>
+                {totalUnread > 0 && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-green-600 text-white text-[10px] font-bold truncate">
+                    {formatNewMessageCount(totalUnread)}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={onOpenCreateGroup}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-green-700 hover:underline cursor-pointer"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  + Group
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen(true)}
+                  className="text-xs font-medium text-green-700 hover:underline cursor-pointer"
+                >
+                  + New Chat
+                </button>
+              </div>
             </div>
 
             {loadingConversations ? (
@@ -276,11 +315,17 @@ export default function Sidebar({
             ) : (
               <ul className="space-y-1">
                 {conversations.map((conv) => {
-                  const { title, initials } = getConversationDisplay(
+                  const { title, initials, partner } = getConversationDisplay(
                     conv,
                     currentUser.id
                   );
                   const isActive = conv.id === activeConversationId;
+                  const isOnline = conv.isGroup
+                    ? conv.participants.some(
+                        (p) =>
+                          p.id !== currentUser.id && onlineUserIds.has(p.id)
+                      )
+                    : Boolean(partner && onlineUserIds.has(partner.id));
                   const typingUsers = typingByConversation[conv.id] ?? [];
                   const isTyping = typingUsers.length > 0;
                   const unreadCount = conv.unreadCount ?? 0;
@@ -306,8 +351,16 @@ export default function Sidebar({
                             : "hover:bg-gray-50 border border-transparent"
                         }`}
                       >
-                        <div className="w-10 h-10 rounded-full bg-green-100 text-green-800 flex items-center justify-center text-sm font-bold shrink-0">
-                          {initials}
+                        <div className="relative shrink-0">
+                          <div className="w-10 h-10 rounded-full bg-green-100 text-green-800 flex items-center justify-center text-sm font-bold">
+                            {initials}
+                          </div>
+                          {isOnline && (
+                            <span
+                              title="Online"
+                              className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-green-500 ring-2 ring-white"
+                            />
+                          )}
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-2">

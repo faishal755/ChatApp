@@ -1,36 +1,50 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Real-time Chat App (Next.js + Socket.io + MongoDB)
 
-## Getting Started
+A full-stack real-time chat application built with Next.js 16 (App Router), NextAuth v5, MongoDB/Mongoose, and a dedicated Express + Socket.io server.
 
-First, run the development server:
+## Features
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+- **Authentication & Email OTP**: Register, verify email via 6-digit OTP (SMTP or terminal fallback), login, and protected routes with NextAuth Credentials & JWT sessions.
+- **1-on-1 & Group Chats**: User search, find-or-create 1-on-1 chats, group creation, and admin-only member additions.
+- **Real-time Messaging**: Authenticated Socket.io connections, per-conversation rooms, and Save-and-Emit persistence with REST fallback.
+- **Presence, Typing, Read Receipts & Notifications**: Live online/offline indicators, typing indicators, unread badge clearing, sound alerts, and browser notifications.
+- **Paginated History, Image Sharing & Private Chat Controls**: Cursor-based older message loading, image uploads (Cloudinary in production, `public/uploads/` fallback locally), disappearing message timers, and clear/delete chat controls.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Local Development
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+1. Configure environment variables:
+   - Root `.env.local` (see `.env.example`)
+   - `socket-server/.env` (see `socket-server/.env.example`, with matching `AUTH_SECRET` and `MONGODB_URI`)
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+2. Start the Socket.io server (Terminal 1):
+   ```bash
+   cd socket-server
+   npm install
+   npm run dev
+   ```
 
-## Learn More
+3. Start the Next.js app (Terminal 2):
+   ```bash
+   npm install
+   npm run dev
+   ```
 
-To learn more about Next.js, take a look at the following resources:
+4. Open `http://localhost:3000`.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Deployment (Render / Vercel + Cloudinary)
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+1. **Deploy `socket-server` (Render / Railway / Fly.io)**:
+   - Root directory: `socket-server`
+   - Build command: `npm install`
+   - Start command: `npm start`
+   - Env vars: `MONGODB_URI`, `AUTH_SECRET`, `NEXT_BASE_URL=https://your-app-url` (supports comma-separated origins)
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+2. **Deploy Next.js client (Render / Vercel)**:
+   - Root directory: `.`
+   - Env vars:
+     - `MONGODB_URI`
+     - `AUTH_SECRET` (same value as `socket-server`)
+     - `AUTH_TRUST_HOST=true` (also enabled via `trustHost: true` in `src/auth.ts`)
+     - `NEXT_PUBLIC_SOCKET_URL=https://your-socket-server.onrender.com`
+     - `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` (recommended for persistent image uploads)
+     - Optional SMTP vars: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`

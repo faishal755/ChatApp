@@ -26,6 +26,15 @@ const userSchema = new mongoose.Schema(
     mobileNumber: {
       type: String,
     },
+    socketId: {
+      type: String,
+      default: null,
+    },
+    isOnline: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
   },
   { timestamps: true }
 );

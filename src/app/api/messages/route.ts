@@ -18,6 +18,7 @@ function formatMessage(msg: any) {
     },
     text: msg.text ?? "",
     imageUrl: msg.imageUrl ?? "",
+    expiresAt: msg.expiresAt ? new Date(msg.expiresAt).toISOString() : null,
     createdAt: new Date(msg.createdAt).toISOString(),
   };
 }
@@ -66,7 +67,15 @@ export async function GET(req: NextRequest) {
     }
 
     // Load messages older than cursor (newest-first in DB, then reverse for display)
-    const query: Record<string, unknown> = { conversation: conversationId };
+    const now = new Date();
+    const query: Record<string, unknown> = {
+      conversation: conversationId,
+      $or: [
+        { expiresAt: null },
+        { expiresAt: { $exists: false } },
+        { expiresAt: { $gt: now } },
+      ],
+    };
     if (cursor) {
       if (!mongoose.Types.ObjectId.isValid(cursor)) {
         return NextResponse.json(
@@ -114,6 +123,8 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const conversationId = body?.conversationId?.trim?.() || "";
     const text = body?.text?.trim?.() || "";
+    const imageUrl =
+      typeof body?.imageUrl === "string" ? body.imageUrl.trim() : "";
 
     if (!mongoose.Types.ObjectId.isValid(conversationId)) {
       return NextResponse.json(
@@ -122,9 +133,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!text) {
+    if (!text && !imageUrl) {
       return NextResponse.json(
-        { message: "Message text is required" },
+        { message: "Message text or imageUrl is required" },
         { status: 400 }
       );
     }
@@ -144,11 +155,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ message: "Forbidden" }, { status: 403 });
     }
 
+    const expiresAt =
+      chat.disappearingSeconds > 0
+        ? new Date(Date.now() + chat.disappearingSeconds * 1000)
+        : null;
+
     const message = await Message.create({
       conversation: conversationId,
       sender: currentUserId,
       text,
+      imageUrl,
       readBy: [currentUserId],
+      expiresAt,
     });
 
     if (!chat.unreadCounts) {

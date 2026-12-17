@@ -5,7 +5,7 @@ import mongoose from "mongoose";
 import http from "http";
 import cors from "cors";
 import { Server } from "socket.io";
-import "./models/user.model.js";
+import User from "./models/user.model.js";
 import Conversation from "./models/conversation.model.js";
 import Message from "./models/message.model.js";
 import { verifySocketToken } from "./utils/token.js";
@@ -52,6 +52,31 @@ const io = new Server(server, {
     credentials: true,
   },
 });
+
+const ALLOWED_DISAPPEARING_SECONDS = new Set([0, 10, 60, 3600, 86400, 604800]);
+const onlineUsers = new Map();
+
+function addOnlineSocket(userId, socketId) {
+  let sockets = onlineUsers.get(userId);
+  const wasOffline = !sockets || sockets.size === 0;
+  if (!sockets) {
+    sockets = new Set();
+    onlineUsers.set(userId, sockets);
+  }
+  sockets.add(socketId);
+  return wasOffline;
+}
+
+function removeOnlineSocket(userId, socketId) {
+  const sockets = onlineUsers.get(userId);
+  if (!sockets) return true;
+  sockets.delete(socketId);
+  if (sockets.size === 0) {
+    onlineUsers.delete(userId);
+    return true;
+  }
+  return false;
+}
 
 // used by /api/messages when socket is offline on client
 app.post("/internal/new-message", (req, res) => {
@@ -136,6 +161,18 @@ io.on("connection", (socket) => {
 
   socket.join(`user:${currentUserId}`);
 
+  const becameOnline = addOnlineSocket(currentUserId, socket.id);
+  socket.emit("online-users", Array.from(onlineUsers.keys()));
+  if (becameOnline) {
+    socket.broadcast.emit("user-online", { userId: currentUserId });
+  }
+  User.findByIdAndUpdate(currentUserId, {
+    socketId: socket.id,
+    isOnline: true,
+  }).catch((error) => {
+    console.error("Failed to mark user online:", error);
+  });
+
   socket.on("join-conversation", async (conversationId, callback) => {
     try {
       const check = await checkMember(conversationId);
@@ -156,6 +193,139 @@ io.on("connection", (socket) => {
       socket.leave(`conversation:${conversationId}`);
     }
   });
+
+  socket.on("sync-conversation", async ({ conversationId } = {}) => {
+    try {
+      if (
+        typeof conversationId !== "string" ||
+        !mongoose.Types.ObjectId.isValid(conversationId)
+      ) {
+        return;
+      }
+
+      const chat = await Conversation.findById(conversationId)
+        .select("participants")
+        .lean();
+      if (!chat) return;
+
+      const participantIds = (chat.participants || []).map((id) =>
+        id.toString()
+      );
+      if (!participantIds.includes(currentUserId)) return;
+
+      chatMembers.set(conversationId, participantIds);
+      const rooms = participantIds.map((id) => `user:${id}`);
+      io.to(rooms).emit("conversation-updated", { conversationId });
+    } catch (error) {
+      console.error("sync-conversation error:", error);
+    }
+  });
+
+  socket.on("clear-chat", async ({ conversationId } = {}, callback) => {
+    try {
+      if (
+        typeof conversationId !== "string" ||
+        !mongoose.Types.ObjectId.isValid(conversationId)
+      ) {
+        return callback?.({ ok: false, error: "Invalid conversationId" });
+      }
+
+      const chat = await Conversation.findById(conversationId);
+      if (!chat) {
+        return callback?.({ ok: false, error: "Conversation not found" });
+      }
+
+      const participantIds = chat.participants.map((id) => id.toString());
+      if (!participantIds.includes(currentUserId) || chat.isGroup) {
+        return callback?.({ ok: false, error: "Forbidden" });
+      }
+
+      await Message.deleteMany({ conversation: conversationId });
+      chat.lastMessage = null;
+      if (chat.unreadCounts) {
+        chat.unreadCounts.clear();
+      }
+      await chat.save();
+
+      const rooms = participantIds.map((id) => `user:${id}`);
+      io.to(rooms).emit("conversation-cleared", { conversationId });
+      callback?.({ ok: true });
+    } catch (error) {
+      console.error("clear-chat error:", error);
+      callback?.({ ok: false, error: "Failed to clear chat" });
+    }
+  });
+
+  socket.on("delete-chat", async ({ conversationId } = {}, callback) => {
+    try {
+      if (
+        typeof conversationId !== "string" ||
+        !mongoose.Types.ObjectId.isValid(conversationId)
+      ) {
+        return callback?.({ ok: false, error: "Invalid conversationId" });
+      }
+
+      const chat = await Conversation.findById(conversationId);
+      if (!chat) {
+        return callback?.({ ok: false, error: "Conversation not found" });
+      }
+
+      const participantIds = chat.participants.map((id) => id.toString());
+      if (!participantIds.includes(currentUserId) || chat.isGroup) {
+        return callback?.({ ok: false, error: "Forbidden" });
+      }
+
+      await Message.deleteMany({ conversation: conversationId });
+      await Conversation.findByIdAndDelete(conversationId);
+      chatMembers.delete(conversationId);
+
+      const rooms = participantIds.map((id) => `user:${id}`);
+      io.to(rooms).emit("conversation-deleted", { conversationId });
+      callback?.({ ok: true });
+    } catch (error) {
+      console.error("delete-chat error:", error);
+      callback?.({ ok: false, error: "Failed to delete chat" });
+    }
+  });
+
+  socket.on(
+    "set-disappearing",
+    async ({ conversationId, disappearingSeconds } = {}, callback) => {
+      try {
+        const seconds = Number(disappearingSeconds);
+        if (
+          typeof conversationId !== "string" ||
+          !mongoose.Types.ObjectId.isValid(conversationId) ||
+          !ALLOWED_DISAPPEARING_SECONDS.has(seconds)
+        ) {
+          return callback?.({ ok: false, error: "Invalid disappearing timer" });
+        }
+
+        const chat = await Conversation.findById(conversationId);
+        if (!chat) {
+          return callback?.({ ok: false, error: "Conversation not found" });
+        }
+
+        const participantIds = chat.participants.map((id) => id.toString());
+        if (!participantIds.includes(currentUserId) || chat.isGroup) {
+          return callback?.({ ok: false, error: "Forbidden" });
+        }
+
+        chat.disappearingSeconds = seconds;
+        await chat.save();
+
+        const rooms = participantIds.map((id) => `user:${id}`);
+        io.to(rooms).emit("disappearing-updated", {
+          conversationId,
+          disappearingSeconds: seconds,
+        });
+        callback?.({ ok: true, disappearingSeconds: seconds });
+      } catch (error) {
+        console.error("set-disappearing error:", error);
+        callback?.({ ok: false, error: "Failed to set disappearing timer" });
+      }
+    }
+  );
 
   socket.on("typing", async (payload) => {
     try {
@@ -213,8 +383,13 @@ io.on("connection", (socket) => {
     try {
       const conversationId = payload?.conversationId?.trim?.() || "";
       const text = payload?.text?.trim?.() || "";
+      const imageUrl =
+        typeof payload?.imageUrl === "string" ? payload.imageUrl.trim() : "";
 
-      if (!mongoose.Types.ObjectId.isValid(conversationId) || !text) {
+      if (
+        !mongoose.Types.ObjectId.isValid(conversationId) ||
+        (!text && !imageUrl)
+      ) {
         return callback?.({ ok: false, error: "Invalid message data" });
       }
 
@@ -230,11 +405,18 @@ io.on("connection", (socket) => {
 
       chatMembers.set(conversationId, participantIds);
 
+      const expiresAt =
+        chat.disappearingSeconds > 0
+          ? new Date(Date.now() + chat.disappearingSeconds * 1000)
+          : null;
+
       const message = await Message.create({
         conversation: conversationId,
         sender: currentUserId,
         text,
+        imageUrl,
         readBy: [currentUserId],
+        expiresAt,
       });
 
       if (!chat.unreadCounts) {
@@ -262,6 +444,7 @@ io.on("connection", (socket) => {
         },
         text: saved.text || "",
         imageUrl: saved.imageUrl || "",
+        expiresAt: saved.expiresAt ? saved.expiresAt.toISOString() : null,
         createdAt: saved.createdAt.toISOString(),
       };
 
@@ -280,9 +463,21 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("disconnect", () => {
+  socket.on("disconnect", async () => {
     for (const cid of typingIn) {
       sendStopTyping(cid);
+    }
+    const wentOffline = removeOnlineSocket(currentUserId, socket.id);
+    if (wentOffline) {
+      io.emit("user-offline", { userId: currentUserId });
+      try {
+        await User.findByIdAndUpdate(currentUserId, {
+          socketId: null,
+          isOnline: false,
+        });
+      } catch (error) {
+        console.error("Failed to mark user offline:", error);
+      }
     }
     console.log("User disconnected:", currentUserId);
   });

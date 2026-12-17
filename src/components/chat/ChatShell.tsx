@@ -6,6 +6,7 @@ import { MessageCircle, X } from "lucide-react";
 import Sidebar from "@/components/chat/Sidebar";
 import ChatWindow from "@/components/chat/ChatWindow";
 import MessageInput from "@/components/chat/MessageInput";
+import GroupModal from "@/components/chat/GroupModal";
 import { createChatSocket } from "@/lib/socket";
 import {
   getNotificationPermission,
@@ -45,6 +46,12 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [socketConnected, setSocketConnected] = useState(false);
+  const [onlineUserIds, setOnlineUserIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [groupModalMode, setGroupModalMode] = useState<
+    "create" | "add-members" | null
+  >(null);
   const [error, setError] = useState("");
 
   const [typingByConversation, setTypingByConversation] = useState<
@@ -76,12 +83,23 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
     onStopTyping: (data: { conversationId: string; userId: string }) => void;
     onRead: (data: { conversationId: string; userId: string }) => void;
     onFocusRead: () => void;
+    onConversationUpdated: (data: { conversationId?: string }) => void;
+    onConversationCleared: (data: { conversationId: string }) => void;
+    onConversationDeleted: (data: { conversationId: string }) => void;
+    onDisappearingUpdated: (data: {
+      conversationId: string;
+      disappearingSeconds: number;
+    }) => void;
   }>({
     onMessage: () => {},
     onTyping: () => {},
     onStopTyping: () => {},
     onRead: () => {},
     onFocusRead: () => {},
+    onConversationUpdated: () => {},
+    onConversationCleared: () => {},
+    onConversationDeleted: () => {},
+    onDisappearingUpdated: () => {},
   });
 
   useEffect(() => {
@@ -112,6 +130,32 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
       document.title = "ChatApp";
     };
   }, [conversations]);
+
+  // Remove disappearing messages from UI as soon as their expiresAt passes
+  useEffect(() => {
+    const expiringTimes = messages
+      .filter((m) => Boolean(m.expiresAt))
+      .map((m) => new Date(m.expiresAt as string).getTime())
+      .filter((t) => Number.isFinite(t));
+
+    if (expiringTimes.length === 0) return;
+
+    const nextExpiry = Math.min(...expiringTimes);
+    const delay = Math.max(nextExpiry - Date.now(), 50);
+
+    const timer = setTimeout(() => {
+      const now = Date.now();
+      setMessages((prev) =>
+        prev.filter((m) => {
+          if (!m.expiresAt) return true;
+          return new Date(m.expiresAt).getTime() > now;
+        })
+      );
+      loadConversations();
+    }, delay);
+
+    return () => clearTimeout(timer);
+  }, [messages]);
 
   function removeTypingUser(conversationId: string, userId: string) {
     const key = `${conversationId}:${userId}`;
@@ -195,10 +239,8 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
     if (socket?.connected) {
       socket.emit("mark-read", { conversationId });
     } else {
-      fetch("/api/conversations", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversationId }),
+      fetch(`/api/conversations/${encodeURIComponent(conversationId)}/read`, {
+        method: "POST",
       }).catch(() => {});
     }
   }
@@ -350,6 +392,44 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
       },
       onRead: handleReadEvent,
       onFocusRead: handleFocusRead,
+      onConversationUpdated: ({ conversationId }) => {
+        loadConversations();
+        if (conversationId) {
+          socketRef.current?.emit("join-conversation", conversationId);
+        }
+      },
+      onConversationCleared: ({ conversationId }) => {
+        if (activeChatRef.current === conversationId) {
+          setMessages([]);
+          setHasMore(false);
+          setNextCursor(null);
+        }
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === conversationId
+              ? { ...c, lastMessage: null, unreadCount: 0 }
+              : c
+          )
+        );
+      },
+      onConversationDeleted: ({ conversationId }) => {
+        setConversations((prev) =>
+          prev.filter((c) => c.id !== conversationId)
+        );
+        if (activeChatRef.current === conversationId) {
+          setActiveConversationId(null);
+          setMessages([]);
+          setHasMore(false);
+          setNextCursor(null);
+        }
+      },
+      onDisappearingUpdated: ({ conversationId, disappearingSeconds }) => {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === conversationId ? { ...c, disappearingSeconds } : c
+          )
+        );
+      },
     };
   });
 
@@ -433,6 +513,28 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
           }
         });
 
+        socket.on("online-users", (userIds: string[]) => {
+          if (isMounted) setOnlineUserIds(new Set(userIds));
+        });
+
+        socket.on("user-online", ({ userId }: { userId: string }) => {
+          if (!isMounted || !userId) return;
+          setOnlineUserIds((prev) => {
+            const next = new Set(prev);
+            next.add(userId);
+            return next;
+          });
+        });
+
+        socket.on("user-offline", ({ userId }: { userId: string }) => {
+          if (!isMounted || !userId) return;
+          setOnlineUserIds((prev) => {
+            const next = new Set(prev);
+            next.delete(userId);
+            return next;
+          });
+        });
+
         socket.on("new-message", (msg: ChatMessage) =>
           latestRef.current.onMessage(msg)
         );
@@ -442,6 +544,18 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
         );
         socket.on("conversation-read", (data) =>
           latestRef.current.onRead(data)
+        );
+        socket.on("conversation-updated", (data) =>
+          latestRef.current.onConversationUpdated(data)
+        );
+        socket.on("conversation-cleared", (data) =>
+          latestRef.current.onConversationCleared(data)
+        );
+        socket.on("conversation-deleted", (data) =>
+          latestRef.current.onConversationDeleted(data)
+        );
+        socket.on("disappearing-updated", (data) =>
+          latestRef.current.onDisappearingUpdated(data)
         );
 
         socket.connect();
@@ -523,6 +637,48 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
     handleSelectConversation(conv.id);
   }
 
+  async function handleCreateGroup(name: string, memberIds: string[]) {
+    const res = await fetch("/api/conversations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isGroup: true, name, memberIds }),
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message || "Could not create group");
+    }
+
+    const conv: ChatConversation = data.conversation;
+    setConversations((prev) => [conv, ...prev]);
+    socketRef.current?.emit("sync-conversation", { conversationId: conv.id });
+    handleSelectConversation(conv.id);
+  }
+
+  async function handleAddMembers(conversationId: string, memberIds: string[]) {
+    const res = await fetch(
+      `/api/conversations/${encodeURIComponent(conversationId)}/members`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ memberIds }),
+      }
+    );
+
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message || "Could not add members");
+    }
+
+    const updatedConv: ChatConversation = data.conversation;
+    setConversations((prev) =>
+      prev.map((c) => (c.id === updatedConv.id ? updatedConv : c))
+    );
+    socketRef.current?.emit("sync-conversation", {
+      conversationId: updatedConv.id,
+    });
+  }
+
   async function handleLoadOlder() {
     if (!activeConversationId || !nextCursor || loadingOlder) return;
     setLoadingOlder(true);
@@ -543,7 +699,13 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
     }
   }
 
-  async function handleSendMessage(text: string) {
+  async function handleSendMessage({
+    text,
+    imageUrl,
+  }: {
+    text: string;
+    imageUrl?: string;
+  }) {
     if (!activeConversationId) return;
     setSending(true);
     setError("");
@@ -553,7 +715,7 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
     if (socket?.connected) {
       socket.emit(
         "send-message",
-        { conversationId: activeConversationId, text },
+        { conversationId: activeConversationId, text, imageUrl },
         (ack?: { ok: boolean; message?: ChatMessage }) => {
           setSending(false);
           if (ack?.ok && ack.message) {
@@ -570,7 +732,11 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
       const res = await fetch("/api/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversationId: activeConversationId, text }),
+        body: JSON.stringify({
+          conversationId: activeConversationId,
+          text,
+          imageUrl,
+        }),
       });
       if (!res.ok) throw new Error("Failed to send message");
       const data = await res.json();
@@ -580,6 +746,103 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
       setError("Message failed to send.");
     } finally {
       setSending(false);
+    }
+  }
+
+  async function handleClearChat(conversationId: string) {
+    setError("");
+    const socket = socketRef.current;
+    try {
+      if (socket?.connected) {
+        await new Promise<void>((resolve, reject) => {
+          socket.emit(
+            "clear-chat",
+            { conversationId },
+            (ack?: { ok: boolean; error?: string }) => {
+              if (ack?.ok) resolve();
+              else reject(new Error(ack?.error || "Failed to clear chat"));
+            }
+          );
+        });
+      } else {
+        const res = await fetch(
+          `/api/conversations/${encodeURIComponent(conversationId)}?mode=clear`,
+          { method: "DELETE" }
+        );
+        if (!res.ok) throw new Error("Failed to clear chat");
+        latestRef.current.onConversationCleared({ conversationId });
+      }
+    } catch (err) {
+      console.error(err);
+      setError("Could not clear private chat.");
+    }
+  }
+
+  async function handleDeleteChat(conversationId: string) {
+    setError("");
+    const socket = socketRef.current;
+    try {
+      if (socket?.connected) {
+        await new Promise<void>((resolve, reject) => {
+          socket.emit(
+            "delete-chat",
+            { conversationId },
+            (ack?: { ok: boolean; error?: string }) => {
+              if (ack?.ok) resolve();
+              else reject(new Error(ack?.error || "Failed to delete chat"));
+            }
+          );
+        });
+      } else {
+        const res = await fetch(
+          `/api/conversations/${encodeURIComponent(conversationId)}?mode=delete`,
+          { method: "DELETE" }
+        );
+        if (!res.ok) throw new Error("Failed to delete chat");
+        latestRef.current.onConversationDeleted({ conversationId });
+      }
+    } catch (err) {
+      console.error(err);
+      setError("Could not delete private chat.");
+    }
+  }
+
+  async function handleSetDisappearing(
+    conversationId: string,
+    disappearingSeconds: number
+  ) {
+    setError("");
+    const socket = socketRef.current;
+    try {
+      if (socket?.connected) {
+        await new Promise<void>((resolve, reject) => {
+          socket.emit(
+            "set-disappearing",
+            { conversationId, disappearingSeconds },
+            (ack?: { ok: boolean; error?: string }) => {
+              if (ack?.ok) resolve();
+              else reject(new Error(ack?.error || "Failed to set timer"));
+            }
+          );
+        });
+      } else {
+        const res = await fetch(
+          `/api/conversations/${encodeURIComponent(conversationId)}/disappearing`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ disappearingSeconds }),
+          }
+        );
+        if (!res.ok) throw new Error("Failed to update timer");
+        latestRef.current.onDisappearingUpdated({
+          conversationId,
+          disappearingSeconds,
+        });
+      }
+    } catch (err) {
+      console.error(err);
+      setError("Could not update disappearing messages timer.");
     }
   }
 
@@ -632,12 +895,14 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
           activeConversationId={activeConversationId}
           loadingConversations={loadingConversations}
           socketConnected={socketConnected}
+          onlineUserIds={onlineUserIds}
           typingByConversation={typingByConversation}
           notificationsEnabled={notificationsEnabled}
           notificationPermission={notificationPermission}
           onToggleNotifications={handleToggleNotifications}
           onSelectConversation={handleSelectConversation}
           onStartConversation={handleStartConversation}
+          onOpenCreateGroup={() => setGroupModalMode("create")}
         />
       </div>
 
@@ -662,25 +927,41 @@ export default function ChatShell({ currentUser }: ChatShellProps) {
         <ChatWindow
           currentUserId={currentUser.id}
           conversation={activeConversation}
+          conversations={conversations}
           messages={messages}
           typingUsers={activeTypingUsers}
+          onlineUserIds={onlineUserIds}
           loadingMessages={loadingMessages}
           loadingOlder={loadingOlder}
           hasMore={hasMore}
+          onSelectConversation={handleSelectConversation}
           onLoadOlder={handleLoadOlder}
           onBackMobile={() => setActiveConversationId(null)}
+          onOpenAddMembers={() => setGroupModalMode("add-members")}
+          onClearChat={handleClearChat}
+          onDeleteChat={handleDeleteChat}
+          onSetDisappearing={handleSetDisappearing}
         />
 
-        {activeConversation && (
-          <MessageInput
-            key={activeConversation.id}
-            disabled={!activeConversation}
-            sending={sending}
-            onSend={handleSendMessage}
-            onTypingChange={handleTypingChange}
-          />
-        )}
+        <MessageInput
+          disabled={!activeConversation}
+          sending={sending}
+          onSend={handleSendMessage}
+          onTypingChange={handleTypingChange}
+        />
       </main>
+
+      {groupModalMode && (
+        <GroupModal
+          mode={groupModalMode}
+          existingConversation={
+            groupModalMode === "add-members" ? activeConversation : null
+          }
+          onClose={() => setGroupModalMode(null)}
+          onCreateGroup={handleCreateGroup}
+          onAddMembers={handleAddMembers}
+        />
+      )}
     </div>
   );
 }

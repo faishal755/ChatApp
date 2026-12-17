@@ -1,4 +1,5 @@
 import connectDb from "@/lib/db";
+import { issueVerificationOtp } from "@/lib/otp";
 import User from "@/models/user.model";
 import bcrypt from "bcryptjs";
 import { NextRequest, NextResponse } from "next/server";
@@ -40,11 +41,18 @@ export async function POST(req: NextRequest) {
       name,
       email,
       password: hashedPassword,
+      isEmailVerified: false,
     });
+
+    const { delivered } = await issueVerificationOtp(user);
 
     return NextResponse.json(
       {
-        message: "user registered successfully",
+        message: delivered
+          ? "Account created. Verification code sent to your email."
+          : "Account created. Check the server terminal for your verification code.",
+        requiresVerification: true,
+        emailSent: delivered,
         user: {
           id: user._id.toString(),
           name: user.name,

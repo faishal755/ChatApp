@@ -1,45 +1,11 @@
 import { auth } from "@/auth";
 import connectDb from "@/lib/db";
+import { serializeConversation } from "@/lib/serializers";
 import Conversation from "@/models/conversation.model";
 import Message from "@/models/message.model";
 import User from "@/models/user.model";
 import mongoose from "mongoose";
 import { NextRequest, NextResponse } from "next/server";
-
-// Convert a MongoDB conversation document into clean JSON for the frontend
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function formatConversation(conv: any, currentUserId: string) {
-  const unreadCounts = conv.unreadCounts;
-  const unreadCount =
-    unreadCounts instanceof Map
-      ? (unreadCounts.get(currentUserId) ?? 0)
-      : (unreadCounts?.[currentUserId] ?? 0);
-
-  return {
-    id: conv._id.toString(),
-    isGroup: Boolean(conv.isGroup),
-    name: conv.name ?? "",
-    participants: (conv.participants ?? []).map(
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (p: any) => ({
-        id: p._id.toString(),
-        name: p.name,
-        email: p.email,
-      })
-    ),
-    lastMessage: conv.lastMessage
-      ? {
-          id: conv.lastMessage._id.toString(),
-          text: conv.lastMessage.text ?? "",
-          imageUrl: conv.lastMessage.imageUrl ?? "",
-          senderName: conv.lastMessage.sender?.name ?? "",
-          createdAt: new Date(conv.lastMessage.createdAt).toISOString(),
-        }
-      : null,
-    unreadCount,
-    updatedAt: new Date(conv.updatedAt).toISOString(),
-  };
-}
 
 export async function GET() {
   const session = await auth();
@@ -63,7 +29,10 @@ export async function GET() {
 
     return NextResponse.json({
       conversations: chats.map((chat) =>
-        formatConversation(chat, currentUserId)
+        serializeConversation(
+          chat as unknown as Parameters<typeof serializeConversation>[0],
+          currentUserId
+        )
       ),
     });
   } catch (error) {
@@ -85,6 +54,73 @@ export async function POST(req: NextRequest) {
   try {
     await connectDb();
     const body = await req.json();
+
+    // Group creation path
+    if (body?.isGroup) {
+      const name = typeof body?.name === "string" ? body.name.trim() : "";
+      const rawMembers: unknown[] = Array.isArray(body?.memberIds)
+        ? body.memberIds
+        : [];
+
+      if (!name) {
+        return NextResponse.json(
+          { message: "Group name is required" },
+          { status: 400 }
+        );
+      }
+
+      const validMemberIds = Array.from(
+        new Set(
+          rawMembers
+            .filter(
+              (id): id is string =>
+                typeof id === "string" && mongoose.Types.ObjectId.isValid(id)
+            )
+            .concat(currentUserId)
+        )
+      );
+
+      if (validMemberIds.length < 2) {
+        return NextResponse.json(
+          { message: "Select at least one other member for a group" },
+          { status: 400 }
+        );
+      }
+
+      const count = await User.countDocuments({ _id: { $in: validMemberIds } });
+      if (count !== validMemberIds.length) {
+        return NextResponse.json(
+          { message: "One or more selected members do not exist" },
+          { status: 400 }
+        );
+      }
+
+      const createdGroup = await Conversation.create({
+        participants: validMemberIds,
+        isGroup: true,
+        name,
+        admin: currentUserId,
+      });
+
+      const populatedGroup = await Conversation.findById(createdGroup._id)
+        .populate("participants", "_id name email")
+        .lean();
+
+      return NextResponse.json(
+        {
+          created: true,
+          conversation: serializeConversation(
+            populatedGroup as unknown as Parameters<
+              typeof serializeConversation
+            >[0],
+            currentUserId
+          ),
+        },
+        { status: 201 }
+      );
+    }
+
+    // 1-on-1 Find-or-Create path
     const recipientId = body?.recipientId?.trim?.() || "";
 
     if (!mongoose.Types.ObjectId.isValid(recipientId)) {
@@ -125,7 +161,10 @@ export async function POST(req: NextRequest) {
     if (existing) {
       return NextResponse.json({
         created: false,
-        conversation: formatConversation(existing, currentUserId),
+        conversation: serializeConversation(
+          existing as unknown as Parameters<typeof serializeConversation>[0],
+          currentUserId
+        ),
       });
     }
 
@@ -142,7 +181,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         created: true,
-        conversation: formatConversation(populated, currentUserId),
+        conversation: serializeConversation(
+          populated as unknown as Parameters<typeof serializeConversation>[0],
+          currentUserId
+        ),
       },
       { status: 201 }
     );

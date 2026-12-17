@@ -3,7 +3,6 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { signIn } from "next-auth/react";
 import { ArrowLeft, Loader2, Lock, Mail, MessageCircle, User } from "lucide-react";
 import Welcome from "@/components/Welcome";
 
@@ -39,19 +38,11 @@ export default function RegisterPage() {
         return;
       }
 
-      const loginResult = await signIn("credentials", {
-        email,
-        password,
-        redirect: false,
+      const params = new URLSearchParams({
+        email: email.trim().toLowerCase(),
+        sent: data.emailSent ? "1" : "0",
       });
-
-      if (loginResult?.error) {
-        router.push("/login");
-        return;
-      }
-
-      router.push("/");
-      router.refresh();
+      router.push(`/verify-email?${params.toString()}`);
     } catch {
       setError("Something went wrong. Please try again.");
       setLoading(false);

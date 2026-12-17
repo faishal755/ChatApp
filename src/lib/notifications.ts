@@ -1,5 +1,9 @@
 let audioCtx: AudioContext | null = null;
 
+export function formatNewMessageCount(count: number): string {
+  return count === 1 ? "1 new message" : `${count} new messages`;
+}
+
 function hasBrowserNotifications() {
   return typeof window !== "undefined" && "Notification" in window;
 }
